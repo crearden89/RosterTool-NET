@@ -45,6 +45,60 @@ The app's address is private: only you can open it, signed in to GitHub. The cod
 password is made at random on its first start, in `.devcontainer/.env`, which is never committed.
 The set-up is in `.devcontainer/`.
 
+## Run it on your own computer, in VS Code
+
+There are two ways. With Docker, VS Code runs the same set-up as Codespaces on your own computer,
+and you install nothing else. Without Docker, on Windows, you install .NET and a small SQL Server
+once, then press F5.
+
+### With Docker (Windows, Mac or Linux)
+
+You need Docker Desktop, VS Code and VS Code's **Dev Containers** extension. Docker Desktop is
+free for personal use and small businesses, but a larger company needs a paid Docker
+subscription: check before you install it on a work computer.
+
+1. In VS Code, open the Command Palette (Ctrl+Shift+P, or Cmd+Shift+P on a Mac), run
+   **Git: Clone**, pick the repository and open it.
+2. When VS Code offers **Reopen in Container**, select it (or run
+   **Dev Containers: Reopen in Container** from the Command Palette).
+3. The first start takes several minutes. When the app is ready, it opens at
+   http://localhost:5066. From there, steps 4 and 5 of the Codespaces section apply: signing in,
+   and reading the log if the app does not open.
+4. Closing VS Code stops the containers, and the database keeps its data.
+   **Dev Containers: Rebuild Container** may start a new, empty database, which the app fills
+   again.
+
+On Windows, the set-up makes the SQL Server password with bash if it finds it (Git Bash or WSL),
+and otherwise with PowerShell.
+
+### Without Docker (Windows)
+
+You need VS Code with the **C# Dev Kit** extension, the
+[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), and SQL Server Express
+**LocalDB**: a small, free SQL Server that starts by itself when the app connects. To get LocalDB,
+run the SQL Server 2022 Express installer, choose **Download Media**, then **LocalDB**, and run
+the file it downloads. Installing these may need administrator rights.
+
+1. Clone the repository and open it in VS Code, as above.
+2. Once, in VS Code's terminal (**Terminal**, **New Terminal**), tell the app where its database
+   is:
+
+   ```powershell
+   dotnet user-secrets set "ConnectionStrings:Roster" "Server=(localdb)\MSSQLLocalDB;Database=Roster;Integrated Security=True;TrustServerCertificate=True" --project src/Roster.Web
+   ```
+
+   There is no password: LocalDB signs you in with your Windows account. The setting is kept in
+   your Windows profile, outside the repository.
+3. Press **F5** (or **Run**, **Start Debugging**) and pick **Roster (with demo data)** if VS Code
+   asks. It builds the app, creates the database, fills it with invented data and opens
+   http://localhost:5066. Later starts keep the data.
+4. Shift+F5 stops it.
+
+On a Mac or Linux without Docker, follow section 1 with a SQL Server of your own; SQL Server does
+not run directly on a Mac, so there Docker is the easier way. In a dev container the app already
+runs on port 5066: to debug it there with F5, first stop it with
+`bash .devcontainer/start-app.sh --stop`.
+
 ## 1. Run it locally
 
 **You need** the .NET 10 SDK (`global.json` asks for 10.0.100 or a later 10.0 SDK) and SQL Server

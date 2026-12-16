@@ -1,2 +1,5 @@
 * text=auto
 *.sln text eol=crlf
+# Shell scripts run in the dev container's Linux even from a Windows checkout, where Git would
+# otherwise give them Windows line endings that bash cannot read: keep them LF everywhere.
+*.sh text eol=lf

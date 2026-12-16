@@ -8,7 +8,7 @@
       "version": "10.0"
     }
   },
-  "initializeCommand": "bash .devcontainer/init-env.sh",
+  "initializeCommand": "bash .devcontainer/init-env.sh || powershell -NoProfile -ExecutionPolicy Bypass -File .devcontainer/init-env.ps1",
   "postCreateCommand": "dotnet restore Roster.sln && dotnet tool restore",
   "postStartCommand": "bash .devcontainer/start-app.sh --background",
   "forwardPorts": [5066],
