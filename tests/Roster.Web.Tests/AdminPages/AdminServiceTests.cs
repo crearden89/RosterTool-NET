@@ -216,6 +216,43 @@ public sealed class AdminServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_region_is_added_to_a_new_or_an_existing_director_group()
+    {
+        var service = new StoreAttributesService(_db.Services, _db.Clock);
+        Assert.Equal("Region name is required", (await service.AddRegionAsync(" ", "Group Z")).Error);
+        Assert.Equal("Director group is required", (await service.AddRegionAsync("901 - North", " ")).Error);
+
+        Assert.True((await service.AddRegionAsync(" 901 - North ", " Group Z ")).Ok);
+        Assert.True((await service.AddRegionAsync("902 - South", "Group Z")).Ok);
+        Assert.Equal("Region '901 - North' already exists", (await service.AddRegionAsync("901 - North", "Group Y")).Error);
+
+        using (var db = _db.System())
+        {
+            var group = Assert.Single(db.DirectorGroups.Where(g => g.Name == "Group Z").ToList());
+            Assert.Equal(["901 - North", "902 - South"],
+                db.Regions.Where(r => r.DirectorGroupId == group.Id).Select(r => r.Name).OrderBy(n => n).ToList());
+            Assert.Empty(db.DirectorGroups.Where(g => g.Name == "Group Y").ToList());
+        }
+
+        var view = await service.LoadAsync(null, null);
+        Assert.Contains(view.Regions, r => r.Name == "901 - North");
+        Assert.Contains("Group Z", view.DirectorGroups);
+
+        // A store can then go into the new region.
+        var region = view.Regions.Single(r => r.Name == "902 - South").Id;
+        Assert.True((await service.AddStoreAsync(region, new("77", "Hilltop", "VIC"))).Ok);
+    }
+
+    [Fact]
+    public async Task Only_a_super_user_may_add_a_region()
+    {
+        var (_, stores) = _db.Organisation("G101");
+        _db.SignInAs(new ScopedUser(Guid.NewGuid(), "store.manager", Tier.Store, stores[0], null, null, null));
+        var service = new StoreAttributesService(_db.Services, _db.Clock);
+        await Assert.ThrowsAsync<SuperUserRequiredException>(() => service.AddRegionAsync("903 - East", "Group Z"));
+    }
+
+    [Fact]
     public async Task A_new_store_comes_with_default_attributes_and_seven_open_days()
     {
         var (region, _) = _db.Organisation("G101");
