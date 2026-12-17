@@ -77,7 +77,8 @@ You need VS Code with the **C# Dev Kit** extension, the
 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), and SQL Server Express
 **LocalDB**: a small, free SQL Server that starts by itself when the app connects. To get LocalDB,
 run the SQL Server 2022 Express installer, choose **Download Media**, then **LocalDB**, and run
-the file it downloads. Installing these may need administrator rights.
+the file it downloads. Installing these may need administrator rights; without them, see
+*Without admin rights* and *No SQL Server yet* below.
 
 1. Clone the repository and open it in VS Code, as above.
 2. Once, in VS Code's terminal (**Terminal**, **New Terminal**), tell the app where its database
@@ -93,6 +94,48 @@ the file it downloads. Installing these may need administrator rights.
    asks. It builds the app, creates the database, fills it with invented data and opens
    http://localhost:5066. Later starts keep the data.
 4. Shift+F5 stops it.
+
+### Without admin rights
+
+The .NET SDK also comes as a zip that needs no installer:
+
+1. On the [.NET 10 download page](https://dotnet.microsoft.com/download/dotnet/10.0), in the
+   **SDK** column under **Binaries**, download **x64** and extract it to `C:\Users\<you>\dotnet`,
+   so that `dotnet.exe` is directly in that folder.
+2. In each new terminal, before anything else, run:
+
+   ```powershell
+   $env:DOTNET_ROOT = "$HOME\dotnet"; $env:PATH = "$HOME\dotnet;$env:PATH"
+   ```
+
+   `dotnet --list-sdks` then shows the 10.0 SDK.
+3. Start the app from that terminal with `dotnet run --project src/Roster.Web`, not with F5:
+   F5 builds with the `dotnet` VS Code found when it started.
+
+SQL Server cannot be installed without admin rights. Until you have one, use a SQLite file.
+
+### No SQL Server yet: a SQLite file
+
+The app can keep its data in a single SQLite file, which needs nothing installed. Tell it so
+once:
+
+```powershell
+dotnet user-secrets set "Roster:Data:Provider" "Sqlite" --project src/Roster.Web
+```
+
+Then start it with `dotnet run --project src/Roster.Web`, adding `-- --seed` for the invented
+demo data. There is no `dotnet ef` step: the app makes the file, its tables and the reference
+data (positions, load types, the Non-Op catalogue, tasks and settings) when it starts, and its
+log says where the file is. On Windows that is `%LOCALAPPDATA%\Roster\roster.db`, outside the
+repository and OneDrive; `Roster:Data:SqlitePath` puts it somewhere else. To start again from
+empty, stop the app and delete the file, with the `-wal` and `-shm` files beside it.
+
+SQLite is for trying the app on one computer; SQL Server is the database the app is built and
+deployed on. When you have a SQL Server, remove the setting
+(`dotnet user-secrets remove "Roster:Data:Provider" --project src/Roster.Web`), set the connection
+string as in section 1, and load your files again: nothing moves across from the SQLite file. Keep
+the file out of the repository folder, as it may hold real data; `.gitignore` ignores `*.db` files
+as a safety net.
 
 On a Mac or Linux without Docker, follow section 1 with a SQL Server of your own; SQL Server does
 not run directly on a Mac, so there Docker is the easier way. In a dev container the app already

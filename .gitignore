@@ -13,3 +13,8 @@ appsettings.Local.json
 !.vscode/extensions.json
 *.swp
 .devcontainer/.env
+
+# A local SQLite database (Roster:Data:Provider = Sqlite) may hold real data: never commit one.
+*.db
+*.db-wal
+*.db-shm
