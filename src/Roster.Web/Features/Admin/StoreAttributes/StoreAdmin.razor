@@ -3,20 +3,33 @@
    leaving the page. *@
 @inject IStoreAttributesService Service
 
-<LeaveGuard Id="add-stores" Dirty="@(_code != "" || _name != "" || _openingDate != "" || Js.Trim(_csv) != "")" />
+<LeaveGuard Id="add-stores" Dirty="@(_code != "" || _name != "" || _openingDate != "" || Js.Trim(_csv) != "" || Js.Trim(_newRegion) != "")" />
 <SettingsSection Id="add-stores">
     <Title>Add stores</Title>
     <Purpose>Create a store, or many at once from a list, with default attributes and 07:00-21:00 trading hours.</Purpose>
     <ChildContent>
-        <div class="mb-3 flex items-center gap-2">
-            <label for="add-store-region" class="text-sm font-semibold text-[var(--ui-ink)]">Region</label>
-            <select id="add-store-region" @bind="_regionId" class="@Ui.FieldClass">
-                @foreach (var r in Regions)
-                {
-                    <option @key="r.Id" value="@r.Id">@r.Name</option>
-                }
-            </select>
-        </div>
+        @if (Regions.Count == 0)
+        {
+            @* New: a new database has no regions, and every store needs one. *@
+            <p class="mb-2 text-sm text-[var(--ui-muted)]">There are no regions yet. Add one first: every store belongs to a region.</p>
+            @RegionForm
+        }
+        else
+        {
+            <div class="mb-3 flex items-center gap-2">
+                <label for="add-store-region" class="text-sm font-semibold text-[var(--ui-ink)]">Region</label>
+                <select id="add-store-region" @bind="_regionId" class="@Ui.FieldClass">
+                    @foreach (var r in Regions)
+                    {
+                        <option @key="r.Id" value="@r.Id">@r.Name</option>
+                    }
+                </select>
+            </div>
+            <details class="mb-4 rounded-xl bg-[var(--ui-canvas)] px-4 py-3">
+                <summary class="cursor-pointer text-sm font-semibold text-[var(--ui-ink)]">New region</summary>
+                <div class="mt-2">@RegionForm</div>
+            </details>
+        }
 
         @* Single store *@
         <div class="mb-4 flex flex-wrap items-end gap-2">
@@ -70,19 +83,61 @@
     private const string CsvPlaceholder = "store_number,name,state,opening_date\n10,Newtown,NSW,2026-09-01";
 
     [Parameter, EditorRequired] public IReadOnlyList<RegionChoice> Regions { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> DirectorGroups { get; set; } = [];
     [Parameter, EditorRequired] public EventCallback Reload { get; set; }
 
     private string _regionId = "";
-    private bool _regionSet;
     private string _code = "", _name = "", _state = "NSW", _openingDate = "", _csv = "";
+    private string _newRegion = "", _newGroup = "";
+    private string? _selectRegionNamed;
     private bool _pending;
     private string? _msg;
 
     protected override void OnParametersSet()
     {
-        if (_regionSet) return;
-        _regionId = Regions.Count > 0 ? Regions[0].Id.ToString() : "";
-        _regionSet = true;
+        // A region just added is chosen; otherwise the choice stays while its region exists.
+        if (_selectRegionNamed is { } named && Regions.FirstOrDefault(r => r.Name == named) is { } added)
+        {
+            _regionId = added.Id.ToString();
+            _selectRegionNamed = null;
+        }
+        else if (!Regions.Any(r => r.Id.ToString() == _regionId))
+            _regionId = Regions.Count > 0 ? Regions[0].Id.ToString() : "";
+        if (_newGroup == "" && DirectorGroups.Count == 1) _newGroup = DirectorGroups[0];
+    }
+
+    private RenderFragment RegionForm => @<div class="flex flex-wrap items-end gap-2">
+        <label class="text-sm text-[var(--ui-ink)]">
+            <span class="@Ui.FieldLabelClass">Region name</span>
+            <input placeholder="e.g. 501 - Northvale" @bind="_newRegion" @bind:event="oninput" class="@($"{Ui.FieldClass} w-56")" />
+        </label>
+        <label class="text-sm text-[var(--ui-ink)]">
+            <span class="@Ui.FieldLabelClass">Director group</span>
+            <input list="add-region-groups" placeholder="e.g. Group A" @bind="_newGroup" @bind:event="oninput" class="@($"{Ui.FieldClass} w-48")" />
+            <datalist id="add-region-groups">
+                @foreach (var g in DirectorGroups)
+                {
+                    <option value="@g"></option>
+                }
+            </datalist>
+        </label>
+        <button type="button" @onclick="AddRegionAsync" disabled="@_pending" class="@Ui.ButtonClass(ButtonKind.Primary)">@(_pending ? "Working…" : "Add region")</button>
+    </div>;
+
+    private async Task AddRegionAsync()
+    {
+        _msg = null;
+        _pending = true;
+        var name = Js.Trim(_newRegion);
+        var res = await Service.AddRegionAsync(_newRegion, _newGroup);
+        _msg = res.Ok ? $"Added region {name}." : $"Error: {res.Error}";
+        if (res.Ok)
+        {
+            _newRegion = "";
+            _selectRegionNamed = name;
+            await Reload.InvokeAsync();
+        }
+        _pending = false;
     }
 
     private async Task AddAsync()

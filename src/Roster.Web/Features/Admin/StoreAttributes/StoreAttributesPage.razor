@@ -13,7 +13,7 @@
             @if (_view is not null)
             {
                 <AttributeSheet @key="@(_view.SelectedId?.ToString() ?? "none")" View="_view" Reload="ReloadAsync" />
-                <StoreAdmin Regions="_view.Regions" Reload="ReloadAsync" />
+                <StoreAdmin Regions="_view.Regions" DirectorGroups="_view.DirectorGroups" Reload="ReloadAsync" />
             }
         </ChildContent>
     </SettingsBody>

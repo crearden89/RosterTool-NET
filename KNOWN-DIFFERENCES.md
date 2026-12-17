@@ -103,6 +103,8 @@ editions.
 
 ### Store and system settings
 - **Users and EMSO logins have no passwords** (single sign-on). An empty username is refused with "A username is required." *Numbers: no.*
+- **Adding a region.** Store Attributes can add a region, with its director group, so a new
+  database can get its first store. The TypeScript app had regions made in the database. *Numbers: no.*
 - **Creating a store is one transaction.** A refusal leaves nothing behind; the old app inserted the parts separately and deleted the store again on a later failure. *Numbers: no.*
 - **Deleting a non-op category** deletes its sub-categories first, in one transaction, after the same "entries depend on it" check (PostgreSQL cascaded). *Numbers: no.*
 - **Deleting a load type.** The friendly "has recorded loads against it" message is chosen from either database's foreign-key wording. *Numbers: no.*

@@ -45,7 +45,11 @@ public sealed record StoreAttributesView(
     IReadOnlyList<RegionChoice> Regions,
     Guid? SelectedId,
     AttributeValues Attributes,
-    IReadOnlyList<TradingHour> Hours);
+    IReadOnlyList<TradingHour> Hours)
+{
+    /// <summary>The director groups a new region can join, by name.</summary>
+    public IReadOnlyList<string> DirectorGroups { get; init; } = [];
+}
 
 /// <summary>A store to create (NewStore): its number or code, name, state and optional opening date.</summary>
 public sealed record NewStore(string Code, string Name, string State, string? OpeningDate = null);
@@ -63,6 +67,12 @@ public interface IStoreAttributesService
 
     /// <summary>Creates the stores in turn, stopping at the first refused (how many were created by then).</summary>
     Task<BulkAddResult> BulkAddStoresAsync(Guid regionId, IReadOnlyList<NewStore> stores, CancellationToken ct = default);
+
+    /// <summary>
+    /// New: a region, in the named director group (made if there is none by that name), so a
+    /// new database can get its first store. The TypeScript app had regions made in the database.
+    /// </summary>
+    Task<AdminResult> AddRegionAsync(string regionName, string directorGroupName, CancellationToken ct = default);
 }
 
 /// <summary>The result of reading a stores CSV: the rows, or the line that stopped it.</summary>
@@ -144,7 +154,8 @@ internal sealed partial class StoreAttributesService(IServiceProvider services, 
                 existing?.CloseTime is { } c ? AdminParse.Hm(c) : "21:00",
                 existing?.Closed ?? false);
         }).ToList();
-        return new StoreAttributesView(stores, regions, selectedId, attributes, hours);
+        var groups = await db.DirectorGroups.AsNoTracking().OrderBy(g => g.Name).Select(g => g.Name).ToListAsync(ct);
+        return new StoreAttributesView(stores, regions, selectedId, attributes, hours) { DirectorGroups = groups };
     }
 
     public async Task<AdminResult> SaveStoreAttributesAsync(
@@ -282,6 +293,26 @@ internal sealed partial class StoreAttributesService(IServiceProvider services, 
             created++;
         }
         return new BulkAddResult(true, created);
+    }
+
+    public async Task<AdminResult> AddRegionAsync(string regionName, string directorGroupName, CancellationToken ct = default)
+    {
+        scope.RequireSuperUser();
+        var name = Js.Trim(regionName);
+        var groupName = Js.Trim(directorGroupName);
+        if (name.Length == 0) return AdminResult.Fail("Region name is required");
+        if (groupName.Length == 0) return AdminResult.Fail("Director group is required");
+
+        await using var db = contexts.CreateSystem("Store Attributes: create a region");
+        if (await db.Regions.AnyAsync(r => r.Name == name, ct)) return AdminResult.Fail($"Region '{name}' already exists");
+        var group = await db.DirectorGroups.FirstOrDefaultAsync(g => g.Name == groupName, ct);
+        if (group is null)
+        {
+            group = new DirectorGroup { Name = groupName };
+            db.DirectorGroups.Add(group);
+        }
+        db.Regions.Add(new Region { Name = name, DirectorGroup = group });
+        return await AdminDb.WriteAsync(() => db.SaveChangesAsync(ct));
     }
 }
 
