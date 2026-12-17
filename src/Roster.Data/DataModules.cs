@@ -32,6 +32,37 @@ public sealed class RosterDataOptions
 
     /// <summary>Seconds before a command times out (uploads write large batches).</summary>
     public int CommandTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// "SqlServer" (the default, and the database the app is built for) or "Sqlite": a
+    /// single-file database for trying the app on one computer that has no SQL Server.
+    /// </summary>
+    public string Provider { get; set; } = "SqlServer";
+
+    /// <summary>
+    /// The SQLite file when <see cref="Provider"/> is Sqlite. Empty: Roster\roster.db in the
+    /// user's local application data folder, which is outside the repository and is not
+    /// synced (on Windows, %LOCALAPPDATA%).
+    /// </summary>
+    public string? SqlitePath { get; set; }
+
+    public bool UsesSqlite =>
+        Provider.Trim().ToLowerInvariant() switch
+        {
+            "sqlite" => true,
+            "sqlserver" or "" => false,
+            _ => throw new InvalidOperationException(
+                $"{Section}:Provider is '{Provider}'. It must be SqlServer (the default) or Sqlite."),
+        };
+
+    /// <summary>Where the SQLite file is: <see cref="SqlitePath"/> or the default, as a full path.</summary>
+    public string ResolvedSqlitePath() =>
+        Path.GetFullPath(string.IsNullOrWhiteSpace(SqlitePath)
+            ? DefaultSqlitePath
+            : Environment.ExpandEnvironmentVariables(SqlitePath.Trim()));
+
+    public static string DefaultSqlitePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roster", "roster.db");
 }
 
 public static class DataModules
@@ -55,6 +86,14 @@ public static class DataModules
         var options = configuration.GetSection(RosterDataOptions.Section).Get<RosterDataOptions>() ?? new RosterDataOptions();
         services.Configure<RosterDataOptions>(configuration.GetSection(RosterDataOptions.Section));
         var connectionString = configuration.GetConnectionString(options.ConnectionStringName);
+
+        // A single SQLite file, for trying the app where there is no SQL Server yet: the
+        // connection string is not used. SqliteDatabase.EnsureReadyAsync builds the file.
+        if (options.UsesSqlite)
+        {
+            var path = options.ResolvedSqlitePath();
+            return services.AddRosterData(builder => builder.UseRosterSqlite(path, options.CommandTimeoutSeconds), configuration);
+        }
 
         return services.AddRosterData(builder =>
         {
@@ -115,6 +154,22 @@ public static class DataModules
             // (BeginTransaction), which a retrying strategy refuses.
             sql.MigrationsHistoryTable("__ef_migrations_history");
         });
+
+    /// <summary>
+    /// A SQLite file (Roster:Data:Provider = Sqlite), for trying the app on one computer.
+    /// The folder is made if it is missing; the file itself is made by SqliteDatabase.
+    /// </summary>
+    public static DbContextOptionsBuilder<RosterDbContext> UseRosterSqlite(
+        this DbContextOptionsBuilder<RosterDbContext> builder, string path, int commandTimeoutSeconds = 120)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWriteCreate,
+        }.ToString();
+        return builder.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(commandTimeoutSeconds));
+    }
 }
 
 /// <summary>Creates contexts for the current identity, or for an explicit one.</summary>

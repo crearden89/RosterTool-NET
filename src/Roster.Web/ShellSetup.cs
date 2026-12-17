@@ -52,6 +52,19 @@ public static class ShellSetup
     /// <summary>The request pipeline and the endpoints.</summary>
     public static WebApplication UseRosterWeb(this WebApplication app)
     {
+        // Roster:Data:Provider = Sqlite: make the file's tables and reference rows before the
+        // first request and before the seeder runs, and say plainly which database this is.
+        var data = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<RosterDataOptions>>().Value;
+        if (data.UsesSqlite)
+        {
+            using var scope = app.Services.CreateScope();
+            using var db = scope.ServiceProvider.GetRequiredService<IRosterDbContextFactory>().CreateSystem("making the local SQLite database");
+            var created = SqliteDatabase.EnsureReadyAsync(db).GetAwaiter().GetResult();
+            app.Logger.LogWarning(
+                "Database: the SQLite file {Path} ({State}). SQLite is for trying the app on one computer; SQL Server is the database it is built for.",
+                data.ResolvedSqlitePath(), created ? "made now" : "already there");
+        }
+
         if (!app.Environment.IsDevelopment())
         {
             app.UseExceptionHandler("/Error", createScopeForErrors: true);
