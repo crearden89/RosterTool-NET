@@ -79,7 +79,7 @@ internal sealed class LegacyNumbersService(IServiceProvider services) : ILegacyN
                 notHere++;
                 continue;
             }
-            var (number, region) = Normalise(store.Code, line.LegacyStoreNumber, line.LegacyRegionNumber);
+            var (number, region, _) = Normalise(store.Code, line.LegacyStoreNumber, line.LegacyRegionNumber);
             if (number == store.LegacyStoreNumber && region == store.LegacyRegionNumber) unchanged++;
             else changes.Add(new LegacyNumberChange(store, number, region));
         }
@@ -99,7 +99,8 @@ internal sealed class LegacyNumbersService(IServiceProvider services) : ILegacyN
         {
             if (!stores.TryGetValue(change.StoreId, out var store))
                 return AdminResult.Fail("A store has been removed since the page opened: reload it.");
-            var (number, region) = Normalise(store.Code, change.LegacyStoreNumber, change.LegacyRegionNumber);
+            var (number, region, error) = Normalise(store.Code, change.LegacyStoreNumber, change.LegacyRegionNumber);
+            if (error is not null) return AdminResult.Fail(error);
             if (number is null && region is not null)
                 return AdminResult.Fail($"{store.Code} has no number in its code: give it a legacy store number as well as the region.");
             store.LegacyStoreNumber = number;
@@ -109,14 +110,24 @@ internal sealed class LegacyNumbersService(IServiceProvider services) : ILegacyN
     }
 
     /// <summary>
-    /// What is kept: a legacy number the same as the code's, with no region, is the default and
-    /// kept as null; a region on its own means the code's number in that region.
+    /// What is kept: a number with its region joined on (501141) is region 501, store 141; a
+    /// legacy number the same as the code's, with no region, is the default and kept as null; a
+    /// region on its own means the code's number in that region. A joined number whose region is
+    /// not the region given is refused.
     /// </summary>
-    internal static (int? Store, int? Region) Normalise(string code, int? store, int? region)
+    internal static (int? Store, int? Region, string? Error) Normalise(string code, int? store, int? region)
     {
+        if (store is { } typed && typed >= 1000)
+        {
+            var (number, joined) = SpiQuery.SplitLegacy(typed);
+            if (number == 0) return (null, null, $"{code}: {typed} has no store in its last three digits.");
+            if (region is { } given && given != joined)
+                return (null, null, $"{code}: {typed} is store {number} in region {joined}, but the region given is {given}.");
+            (store, region) = (number, joined);
+        }
         var own = SpiQuery.StoreNumberOf(code);
         store ??= region is null ? null : own;
-        return region is null && store == own ? (null, null) : (store, region);
+        return region is null && store == own ? (null, null, null) : (store, region, null);
     }
 
     private async Task<List<LegacyNumberRow>> StoresAsync(CancellationToken ct)

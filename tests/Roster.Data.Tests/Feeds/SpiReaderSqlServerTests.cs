@@ -40,6 +40,9 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
                 LoadReset_Hours real, AdminMgmt_Hours float, Checkout_Hours real, Baler bit, Has_Esl bit, Is_Mhs bit, IPLH float)
             """,
             "CREATE VIEW Spi.vwActuals AS SELECT * FROM Spi.ActualsSource",
+            // The same rows with region and store joined in the store column (501141 style).
+            "DROP VIEW IF EXISTS Spi.vwBenchmarkJoined",
+            "CREATE VIEW Spi.vwBenchmarkJoined AS SELECT RegionNo, RegionNo * 1000 + StoreNo AS StoreNo, [Date], Retail_Sales, Customer_Count, Total_Items, Employeecount, Has_Sco, Has_Esl, Is_Mhs, Has_Baler, AdminMgmt_Hours, LoadRunning_Hours, LoadReset_Hours, Specials_Hours, Cleaning_Hours, Checkout_Hours FROM Spi.BenchmarkSource",
             // Region 1's stores 35, 36 and 40 for the fortnight and the day after it; region 2
             // also has a store 35, with other figures.
             """
@@ -161,6 +164,23 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
         var error = await Assert.ThrowsAsync<SqlException>(() => reader.ReadAsync("benchmark", Start, End, Stores("G035")));
 
         Assert.Contains("vwMissing", error.Message);
+    }
+
+    [SqlServerFact]
+    public async Task A_view_that_joins_region_and_store_is_read_the_same()
+    {
+        var reader = new SpiReader(Options.Create(new SpiOptions
+        {
+            ConnectionString = db.ConnectionString, BenchmarkView = "Spi.vwBenchmarkJoined",
+        }));
+        var stores = SpiStoreMap.Build([new SpiStore("G512", 35, 2), new SpiStore("G036", 36, 1)]);
+
+        var extract = await reader.ReadAsync("benchmark", Start, End, stores);
+
+        Assert.Equal(28, extract.Rows); // 2035 and 1036; not 1035 (region 1's store 35) nor 1040
+        var result = Benchmark.ValidateBenchmark(extract.Csv, new HashSet<string> { "G512", "G036" });
+        Assert.Empty(result.Errors);
+        Assert.Equal(22035.5, result.ValidRows.First(r => r.StoreCode == "G512").SalesForecast);
     }
 
     [SqlServerFact]

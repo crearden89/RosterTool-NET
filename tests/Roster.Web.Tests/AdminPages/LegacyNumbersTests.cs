@@ -127,6 +127,31 @@ public sealed class LegacyNumbersTests : IDisposable
     }
 
     [Fact]
+    public async Task A_typed_number_with_its_region_joined_on_is_split()
+    {
+        var (_, stores) = _db.Organisation("G512", "G513");
+
+        Assert.True((await Service.SaveAsync([new LegacyNumberSet(stores[0], 501141, null)])).Ok);
+        Assert.Equal((141, 501), Saved("G512"));
+
+        var clash = await Service.SaveAsync([new LegacyNumberSet(stores[1], 501142, 502)]);
+        Assert.False(clash.Ok);
+        Assert.Contains("region 501", clash.Error);
+        Assert.Equal((null, null), Saved("G513"));
+    }
+
+    [Fact]
+    public async Task A_list_of_joined_numbers_is_checked_and_applied()
+    {
+        _db.Organisation("G512", "G513");
+        var check = await Service.CheckListAsync("Store,Store Number\nG512,501141\nG513,502-142");
+
+        Assert.Equal([("G512", (int?)141, (int?)501), ("G513", 142, 502)], check.Changes.Select(c => (c.Store.Code, c.ToStore, c.ToRegion)));
+        Assert.True((await Service.SaveAsync(check.ToSave)).Ok);
+        Assert.Equal((142, 502), Saved("G513"));
+    }
+
+    [Fact]
     public async Task A_number_below_one_is_refused()
     {
         var (_, stores) = _db.Organisation("G035");

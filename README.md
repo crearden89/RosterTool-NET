@@ -156,7 +156,10 @@ dotnet user-secrets set "Roster:Spi:BenchmarkView" "<schema>.<benchmark view>" -
 dotnet user-secrets set "Roster:Spi:ActualsView" "<schema>.<actuals view>" --project src/Roster.Web
 ```
 
-The server and database are the ones you connect to in SSMS. If reading fails with a certificate
+The server is exactly what is in the **Server name** box of SSMS's Connect window (not the
+Object Explorer line, which adds "(SQL Server ... - you)"), with one backslash before an instance
+name and a comma before a port (`SERVER\INSTANCE`, `SERVER,1433`); the database is the one the
+views are in. The app names these slips itself when it reads. If reading fails with a certificate
 error, add `;TrustServerCertificate=True` to the connection string. Restart the app: Uploads then
 has **Update from SPi**, and the Benchmark and Actuals tabs a **Read it from SPi** box.
 
@@ -172,13 +175,17 @@ new or changed since last time, then lists what it did:
 **Read it from SPi** reads a fortnight of benchmark, or actuals for any dates up to a year, and
 shows the checks before anything is imported: use it for older history.
 
-**Store numbers.** SPi reports by legacy store numbers; the stores here may have AHEAD numbers
-instead. A store whose legacy number is the number in its code (G035 is legacy 35) needs nothing.
-For the ones that differ, use Store Attributes, **Legacy store numbers**: upload a list (a
-spreadsheet saved as CSV, with columns `StoreID`, `LegacyStoreNo` and optionally `LegacyRegionNo`),
-check what it would change, and apply it; or type a store's number in. Where another region has a
-store with the same legacy number, also give the store's legacy region. An update names the
-stores SPi had no rows for, and any whose number came back from two regions.
+**Store numbers.** SPi reports by legacy store numbers; the stores here have AHEAD numbers
+("G" and a number) instead. A legacy number is a store within a region, written apart (region 501,
+store 141) or joined (501141: the last three digits are the store); both are understood, in the
+list, typed in, and in SPi's own columns. A store whose legacy number is the number in its code
+(G035 is legacy 35) needs nothing. For the ones that differ, use Store Attributes, **Legacy store
+numbers**: upload a list (a spreadsheet saved as CSV, with columns `StoreID` for the AHEAD store,
+`LegacyStoreNo`, and `LegacyRegionNo` where the legacy number is the store alone; a column of
+G-numbers is taken as the AHEAD one whatever its heading), check what it would change, and apply
+it; or type a store's number in. Where another region has a store with the same legacy store
+number, give the region too. An update names the stores SPi had no rows for, and any whose number
+came back from two regions.
 
 - If every store you read is in one region, `Roster:Spi:Regions` (e.g. `"3"`, or `"3,7"`) limits
   every read to it instead.

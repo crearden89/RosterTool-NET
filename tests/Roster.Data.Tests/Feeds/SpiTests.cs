@@ -38,7 +38,7 @@ public class SpiTests
             "SELECT [Store], [Period], [Retail_Sales], [Total_Items], [Customer_Count], [Kronos_Actual_Hours], " +
             "[LoadRunning_Hours], [Cleaning_Hours], [Specials_Hours], [LoadReset_Hours], [AdminMgmt_Hours], [Checkout_Hours], " +
             "[Is_Mhs], [Has_Esl], [Baler], [Region] FROM [Spi].[vwActuals] " +
-            "WHERE [Period] >= @from AND [Period] <= @to AND [Store] IN (@s0, @s1) ORDER BY [Store], [Period]",
+            "WHERE [Period] >= @from AND [Period] <= @to AND ([Store] % 1000) IN (@s0, @s1) ORDER BY [Store], [Period]",
             sql);
     }
 
@@ -46,7 +46,7 @@ public class SpiTests
     public void Regions_narrow_the_select_when_set()
     {
         var sql = SpiQuery.Select(SpiLayouts.Benchmark, "Spi.vwBenchmark", storeCount: 1, regionCount: 2);
-        Assert.Contains("[StoreNo] IN (@s0) AND [RegionNo] IN (@r0, @r1) ORDER BY [StoreNo], [Date]", sql);
+        Assert.Contains("([StoreNo] % 1000) IN (@s0) AND [RegionNo] IN (@r0, @r1) ORDER BY [StoreNo], [Date]", sql);
     }
 
     [Fact]

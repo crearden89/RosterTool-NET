@@ -19,7 +19,7 @@ namespace Roster.Data.Feeds;
 /// default and nothing belongs in appsettings.json: the repository is public, so keep the
 /// connection string and view names in user secrets (or environment variables).
 /// </summary>
-public sealed class SpiOptions
+public sealed partial class SpiOptions
 {
     public const string Section = "Roster:Spi";
 
@@ -52,6 +52,47 @@ public sealed class SpiOptions
     /// <summary>True when there is a connection string and a view for <paramref name="type"/>.</summary>
     public bool IsConfigured(string type) =>
         !string.IsNullOrWhiteSpace(ConnectionString) && !string.IsNullOrWhiteSpace(ViewFor(type));
+
+    /// <summary>
+    /// Why the connection string cannot work as written, saying what to change, or null when it
+    /// looks right. It catches the usual slips before SQL Server's vaguer "error: 25 - Connection
+    /// string is not valid": a placeholder left in, a name copied from SSMS's Object Explorer, two
+    /// backslashes, or a port after a colon.
+    /// </summary>
+    public string? ConnectionProblem()
+    {
+        const string Shape = "It should look like Server=SERVERNAME;Database=DATABASENAME;Integrated Security=True";
+        if (string.IsNullOrWhiteSpace(ConnectionString)) return $"Roster:Spi:ConnectionString is not set. {Shape}.";
+        SqlConnectionStringBuilder builder;
+        try
+        {
+            builder = new SqlConnectionStringBuilder(ConnectionString);
+        }
+        catch (Exception e) when (e is ArgumentException or FormatException or InvalidOperationException)
+        {
+            return $"Roster:Spi:ConnectionString is not a connection string ({e.Message}). {Shape}.";
+        }
+        var server = (builder.DataSource ?? "").Trim();
+        var database = (builder.InitialCatalog ?? "").Trim();
+        if (server.Length == 0) return $"Roster:Spi:ConnectionString has no Server=. {Shape}.";
+        if (server.IndexOfAny(['<', '>']) >= 0 || database.IndexOfAny(['<', '>']) >= 0)
+            return "Roster:Spi:ConnectionString still has the <...> placeholders: put the real names in place of them, without the brackets.";
+        var pipe = server.StartsWith("np:", StringComparison.OrdinalIgnoreCase);
+        var localDb = server.StartsWith("(localdb)", StringComparison.OrdinalIgnoreCase);
+        if (!localDb && (server.Contains('(') || server.Contains(" - ", StringComparison.Ordinal)))
+            return $"The server '{server}' looks copied from SSMS's Object Explorer. Use only the name in the Server name box of SSMS's Connect window, without the '(SQL Server ...)' part.";
+        if (!pipe && server.Contains(@"\\", StringComparison.Ordinal))
+            return $@"The server '{server}' has two backslashes together. A named instance takes one: SERVER\INSTANCE.";
+        if (PortAfterColon().IsMatch(server))
+            return $"The server '{server}' gives its port after a colon. SQL Server wants a comma: SERVER,1433.";
+        if (!pipe && server.Any(char.IsWhiteSpace))
+            return $"The server '{server}' has a space in it, which a server name never has. Use the name in the Server name box of SSMS's Connect window.";
+        if (database.Length == 0) return $"Roster:Spi:ConnectionString has no Database= (the database the views are in). {Shape}.";
+        return null;
+    }
+
+    [GeneratedRegex(@"^(?:tcp:)?[^,\\:]+:\d+$", RegexOptions.IgnoreCase)]
+    private static partial Regex PortAfterColon();
 
     /// <summary><see cref="Regions"/> as numbers (empty when not set).</summary>
     public IReadOnlyList<int> RegionNumbers()
@@ -156,7 +197,9 @@ public static partial class SpiQuery
     /// <summary>
     /// The layout's columns, then the region (which tells apart two regions' stores with one legacy
     /// number), for <paramref name="storeCount"/> legacy store numbers (parameters @s0…) over
-    /// @from..@to inclusive, optionally limited to @r0… regions, in store then date order.
+    /// @from..@to inclusive, optionally limited to @r0… regions, in store then date order. The
+    /// store column is matched on its last three digits, so a view that writes region and store
+    /// joined (501141) is read as well as one that writes the store alone (141).
     /// </summary>
     public static string Select(SpiLayout layout, string view, int storeCount, int regionCount = 0)
     {
@@ -168,7 +211,7 @@ public static partial class SpiQuery
             .Append("SELECT ").Append(columns)
             .Append(" FROM ").Append(QuoteName(view))
             .Append(" WHERE ").Append(date).Append(" >= @from AND ").Append(date).Append(" <= @to")
-            .Append(" AND ").Append(store).Append(" IN (").Append(Parameters("@s", storeCount)).Append(')');
+            .Append(" AND (").Append(store).Append(" % 1000) IN (").Append(Parameters("@s", storeCount)).Append(')');
         if (regionCount > 0)
             sql.Append(" AND ").Append(Quote(layout.RegionColumn)).Append(" IN (").Append(Parameters("@r", regionCount)).Append(')');
         return sql.Append(" ORDER BY ").Append(store).Append(", ").Append(date).ToString();
@@ -202,6 +245,13 @@ public static partial class SpiQuery
     /// </summary>
     public static IReadOnlyList<int> StoreNumbers(IEnumerable<string> storeCodes) =>
         [.. storeCodes.Select(StoreNumberOf).OfType<int>().Distinct().Order()];
+
+    /// <summary>
+    /// A legacy store number as written: the store alone (141), or its region and store joined
+    /// (501141 is store 141 in region 501: the last three digits are the store).
+    /// </summary>
+    public static (int Store, int? Region) SplitLegacy(int number) =>
+        number >= 1000 ? (number % 1000, number / 1000) : (number, null);
 
     /// <summary>The number in a store code (G035 is 35), or null when the code is not "G" and a number.</summary>
     public static int? StoreNumberOf(string code)
@@ -364,8 +414,13 @@ public sealed class SpiStoreMap
         // Numbers set by hand (or from the list) first, so they win over another store's default.
         foreach (var s in all.Where(s => s.LegacyStoreNumber is not null))
         {
-            var n = s.LegacyStoreNumber!.Value;
-            if (s.LegacyRegionNumber is { } region)
+            var (n, joinedRegion) = SpiQuery.SplitLegacy(s.LegacyStoreNumber!.Value);
+            if (n == 0)
+            {
+                map._problems.Add($"{s.Code}'s legacy number {s.LegacyStoreNumber} has no store in its last three digits, so it is not read.");
+                continue;
+            }
+            if ((s.LegacyRegionNumber ?? joinedRegion) is { } region)
             {
                 if (map._inRegion.TryGetValue((region, n), out var other))
                     map._problems.Add($"{s.Code} and {other} both have legacy store {n} in region {region}, so {s.Code} is not read.");
@@ -381,6 +436,8 @@ public sealed class SpiStoreMap
         {
             if (SpiQuery.StoreNumberOf(s.Code) is not { } n)
                 map._problems.Add($"{s.Code} has no number in its code, so it is not read: set its legacy number.");
+            else if (n >= 1000)
+                map._problems.Add($"{s.Code}'s number is longer than a legacy store number, so it is not read: set its legacy number.");
             else if (map._anyRegion.TryGetValue(n, out var other))
                 map._problems.Add($"{s.Code} would be legacy store {n}, but that is {other}'s legacy number: set {s.Code}'s.");
             else
@@ -423,6 +480,7 @@ internal sealed class SpiReader(IOptions<SpiOptions> options) : ISpiReader
         var view = settings.ViewFor(type)!;
         var regions = settings.RegionNumbers();
         SpiQuery.QuoteName(view); // a bad name fails before connecting
+        if (settings.ConnectionProblem() is { } problem) throw new SpiException(problem);
 
         var lines = new List<string[]>();
         var otherRegion = 0;
@@ -442,7 +500,13 @@ internal sealed class SpiReader(IOptions<SpiOptions> options) : ISpiReader
             {
                 reader.GetValues(values); // in column order, as sequential access needs
                 var region = SpiQuery.Number(values[width]);
-                var code = SpiQuery.Number(values[0]) is { } legacy ? stores.CodeFor(region, legacy) : null;
+                string? code = null;
+                if (SpiQuery.Number(values[0]) is { } legacy)
+                {
+                    var (store, joinedRegion) = SpiQuery.SplitLegacy(legacy);
+                    region = joinedRegion ?? region;
+                    code = stores.CodeFor(region, store);
+                }
                 if (code is null)
                 {
                     otherRegion++;
