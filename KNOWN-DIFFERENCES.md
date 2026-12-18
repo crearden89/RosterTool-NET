@@ -110,6 +110,10 @@ editions.
 - **Deleting a load type.** The friendly "has recorded loads against it" message is chosen from either database's foreign-key wording. *Numbers: no.*
 - **Order of names.** Lists ordered by name follow SQL Server's collation. Two lists whose output depends on order are fixed in code: the variance report reads stores in id order, as PostgreSQL compared ids, and the EMSO list orders usernames by character code. *Numbers: no.*
 - **Uploads** call the import pipeline directly, with the same checks and messages. Choosing another file type also clears the file box. *Numbers: no.*
+- **Benchmark and Actuals from SPi.** When `Roster:Spi` is set, the Uploads page can read those two
+  feeds straight from the SPi views (read-only) instead of a CSV. The rows are written out as the
+  file's CSV and go through the same checks and import, so the figures are the ones a file with the
+  same rows gives. The TypeScript app took files only. *Numbers: no.*
 - **Copy link / Copy token** use the address the page is open on. *Numbers: no.*
 
 ### Floor Display and Load Planner

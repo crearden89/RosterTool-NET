@@ -142,6 +142,35 @@ not run directly on a Mac, so there Docker is the easier way. In a dev container
 runs on port 5066: to debug it there with F5, first stop it with
 `bash .devcontainer/start-app.sh --stop`.
 
+### Reading benchmark and actuals from SPi
+
+If you can query the SPi reporting database with your Windows login, the Uploads page can read
+the Benchmark and Actuals rows straight from its views instead of a CSV. It only ever runs a
+`SELECT`, and the rows go through exactly the same checks and import as a file. Set it up once
+with user secrets, which stay on your computer (never put these in `appsettings.json`: this
+repository is public):
+
+```powershell
+dotnet user-secrets set "Roster:Spi:ConnectionString" "Server=<SPi server>;Database=<SPi database>;Integrated Security=True" --project src/Roster.Web
+dotnet user-secrets set "Roster:Spi:BenchmarkView" "<schema>.<benchmark view>" --project src/Roster.Web
+dotnet user-secrets set "Roster:Spi:ActualsView" "<schema>.<actuals view>" --project src/Roster.Web
+```
+
+The server and database are the ones you connect to in SSMS. If reading fails with a certificate
+error, add `;TrustServerCertificate=True` to the connection string. Restart the app: the
+Benchmark and Actuals tabs on Uploads then show **Read it from SPi**.
+
+- **Benchmark** reads one fortnight, as a benchmark file carries; the planning fortnight is
+  chosen first. **Actuals** reads any dates up to a year (by default the last fortnight up to
+  yesterday). Reading days again replaces them, as uploading a file again does.
+- **Stores are matched by number**: the app's store G035 is store 35 in the views, and only the
+  stores set up under Store Attributes are read.
+- **One region.** If another region uses the same store numbers, those rows come back twice and
+  are refused. Set your region number (or several, `"3,7"`):
+  `dotnet user-secrets set "Roster:Spi:Regions" "<region number>" --project src/Roster.Web`.
+- `Roster:Spi:CommandTimeoutSeconds` (default 120) is how long one read may take.
+- The columns each view must have are listed in `src/Roster.Data/Feeds/Spi.cs` (`SpiLayouts`).
+
 ## 1. Run it locally
 
 **You need** the .NET 10 SDK (`global.json` asks for 10.0.100 or a later 10.0 SDK) and SQL Server
