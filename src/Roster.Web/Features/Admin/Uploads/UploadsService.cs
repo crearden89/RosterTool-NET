@@ -62,6 +62,25 @@ public sealed record UploadOutcome
     };
 }
 
+/// <summary>
+/// What a read from SPi returned: the rows as the matching file's CSV (checked and imported
+/// exactly like an uploaded file), or why there are none.
+/// </summary>
+public sealed record SpiRead
+{
+    public string? Csv { get; init; }
+    public string? FileName { get; init; }
+    public int Rows { get; init; }
+    public int Stores { get; init; }
+
+    /// <summary>Store-days that came back more than once (usually a store number two regions share).</summary>
+    public int RepeatedDays { get; init; }
+
+    public string? Error { get; init; }
+
+    public static SpiRead Failed(string error) => new() { Error = error };
+}
+
 public interface IUploadsService
 {
     /// <summary>The last 20 batches and the number of stores expected in uploads.</summary>
@@ -73,6 +92,16 @@ public interface IUploadsService
     /// </summary>
     Task<UploadOutcome> SendAsync(
         string type, string mode, bool acceptPartial, string? periodEnd, string text, string filename, CancellationToken ct = default);
+
+    /// <summary>True when this upload type can be read from SPi (Roster:Spi is set for it).</summary>
+    bool SpiAvailable(string type);
+
+    /// <summary>
+    /// Read a Benchmark or Actuals type from SPi for every store set up here, from
+    /// <paramref name="from"/> to <paramref name="to"/> (both included). Nothing is written:
+    /// the rows come back as CSV for <see cref="SendAsync"/> to check and import. Super User only.
+    /// </summary>
+    Task<SpiRead> ReadFromSpiAsync(string type, DateOnly from, DateOnly to, CancellationToken ct = default);
 }
 
 internal sealed class UploadsService(IServiceProvider services, TimeProvider clock) : IUploadsService
@@ -82,6 +111,11 @@ internal sealed class UploadsService(IServiceProvider services, TimeProvider clo
     private IRosterDbContextFactory contexts => services.GetRequiredService<IRosterDbContextFactory>();
     private IStoreScope scope => services.GetRequiredService<IStoreScope>();
     private IUploadIngest ingest => services.GetRequiredService<IUploadIngest>();
+    private IFeedStore feeds => services.GetRequiredService<IFeedStore>();
+    private ISpiReader? spi => services.GetService<ISpiReader>();
+
+    /// <summary>The most days one read from SPi may cover (a year, plus a leap day).</summary>
+    public const int MaxSpiDays = 366;
 
     public async Task<UploadsView> LoadAsync(CancellationToken ct = default)
     {
@@ -115,6 +149,41 @@ internal sealed class UploadsService(IServiceProvider services, TimeProvider clo
         catch (Exception e) when (e is not OperationCanceledException)
         {
             return UploadOutcome.Failed(string.IsNullOrEmpty(e.Message) ? "Upload failed" : e.Message);
+        }
+    }
+
+    public bool SpiAvailable(string type) => spi?.IsConfigured(type) ?? false;
+
+    public async Task<SpiRead> ReadFromSpiAsync(string type, DateOnly from, DateOnly to, CancellationToken ct = default)
+    {
+        if (!scope.HasTier(Tier.SuperUser)) return SpiRead.Failed("Not authorised");
+        var label = Roster.Engine.Core.UploadTypes.Labels.TryGetValue(type, out var l) ? l : type;
+        if (spi is not { } reader || !reader.IsConfigured(type)) return SpiRead.Failed($"SPi is not set up for {label}.");
+        if (to < from) return SpiRead.Failed("The 'To' date is before the 'From' date.");
+        if (to.DayNumber - from.DayNumber + 1 > MaxSpiDays)
+            return SpiRead.Failed($"Read at most {MaxSpiDays} days at a time.");
+        if (type == FeedTypes.Benchmark && to.DayNumber - from.DayNumber != 13)
+            return SpiRead.Failed("A benchmark covers one fortnight: read 14 days, as a benchmark file carries.");
+        try
+        {
+            var codes = await feeds.StoreCodeMapAsync(ct);
+            var numbers = SpiQuery.StoreNumbers(codes.Keys);
+            if (numbers.Count == 0)
+                return SpiRead.Failed(
+                    "There are no stores to read: add your stores under Store Attributes first. A store's code (e.g. G035) gives the store number SPi uses (35).");
+            var extract = await reader.ReadAsync(type, from, to, numbers, ct);
+            return new SpiRead
+            {
+                Csv = extract.Csv, FileName = extract.FileName, Rows = extract.Rows, Stores = numbers.Count, RepeatedDays = extract.RepeatedDays,
+            };
+        }
+        catch (SpiException e)
+        {
+            return SpiRead.Failed(e.Message);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return SpiRead.Failed($"Could not read from SPi: {e.Message}");
         }
     }
 }

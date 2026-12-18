@@ -1,9 +1,12 @@
 @* Port of src/app/(app)/admin/uploads/Uploader.tsx. An upload saves at once, as before.
-   A file chosen and not yet imported counts as an unsaved change when leaving the page. *@
+   A file chosen (or rows read from SPi) and not yet imported counts as an unsaved change
+   when leaving the page. New: Benchmark and Actuals can be read from the SPi views when
+   Roster:Spi is set; the rows then go through the same checks and import as a file. *@
 @using global::Roster.Data.Feeds
 @inject IUploadsService Service
+@inject TimeProvider Clock
 
-<LeaveGuard Id="upload" Dirty="@(_file is not null && _result?.Committed != true)" />
+<LeaveGuard Id="upload" Dirty="@(HasSource && _result?.Committed != true)" />
 <div>
     <div class="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="File type">
         @foreach (var t in Types)
@@ -26,17 +29,68 @@
         </label>
     }
 
+    @if (SpiReady)
+    {
+        <div class="mb-4 rounded-xl border border-[var(--ui-line)] px-4 py-3" role="group" aria-label="Read from SPi">
+            <p class="text-sm font-semibold text-[var(--ui-ink)]">Read it from SPi</p>
+            <p class="mt-0.5 text-xs text-[var(--ui-muted)]">
+                Reads the @UploadTypes.Labels[_type].ToLowerInvariant() rows for every store set up here@(IsBenchmark ? " for one fortnight" : ""),
+                then checks them just as it checks a file. Nothing is saved until you import.
+            </p>
+            <div class="mt-3 flex flex-wrap items-end gap-3">
+                @if (IsBenchmark)
+                {
+                    @* A benchmark covers exactly one fortnight (the file check insists on 14 days). *@
+                    <label class="flex flex-col gap-1 text-xs font-semibold text-[var(--ui-ink)]">
+                        Fortnight
+                        <select value="@_spiFrom" @onchange="@(e => SetSpiDates(e.Value?.ToString(), null))" class="@Ui.FieldClass">
+                            @foreach (var (start, label) in Fortnights())
+                            {
+                                <option @key="start" value="@start.ToIso()">@label</option>
+                            }
+                        </select>
+                    </label>
+                }
+                else
+                {
+                    <label class="flex flex-col gap-1 text-xs font-semibold text-[var(--ui-ink)]">
+                        From
+                        <input type="date" value="@_spiFrom" @onchange="@(e => SetSpiDates(e.Value?.ToString(), null))" class="@Ui.FieldClass" />
+                    </label>
+                    <label class="flex flex-col gap-1 text-xs font-semibold text-[var(--ui-ink)]">
+                        To
+                        <input type="date" value="@_spiTo" @onchange="@(e => SetSpiDates(null, e.Value?.ToString()))" class="@Ui.FieldClass" />
+                    </label>
+                }
+                <button type="button" @onclick="ReadFromSpiAsync" disabled="@(!CanReadSpi)" class="@Ui.ButtonClass(ButtonKind.Primary)">@(_reading ? "Reading…" : "Read from SPi")</button>
+                @if (_spiText is not null)
+                {
+                    @ImportButtons
+                }
+            </div>
+            @if (_spiNote is not null)
+            {
+                <p role="status" class="mt-2 text-xs text-[var(--ui-muted)]">@_spiNote</p>
+            }
+            @if (_spiRepeats > 0)
+            {
+                <p class="mt-2 rounded-xl bg-[var(--ui-amber-bg)] px-3 py-2 text-xs text-[var(--ui-amber-ink)]">
+                    @_spiRepeats store-day(s) came back more than once, so their rows can't be imported. That usually means
+                    another region uses the same store number: set <code>Roster:Spi:Regions</code> to your region number(s)
+                    (see the README), restart, and read again.
+                </p>
+            }
+        </div>
+        <p class="mb-2 text-xs font-semibold text-[var(--ui-muted)]">Or upload a file</p>
+    }
+
     <div class="flex flex-wrap items-center gap-3">
         <InputFile @key="_inputVersion" accept=".csv,text/csv" aria-label="File to upload" OnChange="OnFileChosen"
                    class="@Ui.Cx("text-sm text-[var(--ui-ink)] file:mr-3 file:cursor-pointer file:rounded-xl file:border file:border-[var(--ui-control)] file:bg-white file:px-4 file:py-2 file:text-sm file:font-semibold file:text-[var(--ui-ink)] hover:file:bg-[var(--ui-lavender)]", Ui.FocusRing)" />
-        <button type="button" @onclick="@(() => SendAsync("validate"))" disabled="@(!CanValidate)" class="@Ui.ButtonClass(ButtonKind.Primary)">@(_busy ? "Working…" : "Validate")</button>
-        @if (CanCommitAll)
+        <button type="button" @onclick="@(() => SendAsync("validate"))" disabled="@(!CanValidate)" class="@Ui.ButtonClass(ButtonKind.Primary)">@(_busy && !_reading ? "Working…" : "Validate")</button>
+        @if (_spiText is null)
         {
-            <button type="button" @onclick="@(() => SendAsync("commit", false))" disabled="@_busy" class="@Ui.ButtonClass(ButtonKind.Accent)">Import all rows</button>
-        }
-        @if (CanCommitPartial)
-        {
-            <button type="button" @onclick="@(() => SendAsync("commit", true))" disabled="@_busy" class="@Ui.ButtonClass(ButtonKind.Accent)">@($"Import {_result!.ValidCount} valid rows (skip {_result.Errors.Count})")</button>
+            @ImportButtons
         }
     </div>
 
@@ -117,6 +171,11 @@
 
     private string _type = "benchmark", _periodEnd = "";
     private IBrowserFile? _file;
+    // Rows read from SPi, as the CSV a file of this type would carry (null: none read).
+    private string? _spiText, _spiName, _spiNote;
+    private int _spiRepeats;
+    private string _spiFrom = "", _spiTo = "";
+    private bool _reading;
     private UploadOutcome? _result;
     private bool _busy;
     private string? _note;
@@ -126,11 +185,17 @@
     // be chosen before it can be filed.
     private bool NeedsPeriod => _type == "leave_liability";
     private bool HasPeriod => !NeedsPeriod || System.Text.RegularExpressions.Regex.IsMatch(_periodEnd, @"^\d{4}-\d{2}-\d{2}$");
+    private bool IsBenchmark => _type == "benchmark";
+    private bool HasSource => _file is not null || _spiText is not null;
     private bool CanValidate => _file is not null && !_busy;
+    private bool SpiReady => Service.SpiAvailable(_type);
+    private bool CanReadSpi => !_busy && SpiDates() is not null;
     private bool HasFileErrors => (_result?.FileErrors.Count ?? 0) > 0;
     private bool HasRowErrors => (_result?.Errors.Count ?? 0) > 0;
     private bool CanCommitAll => _result is { Error: null } r && !HasFileErrors && !HasRowErrors && r.ValidCount > 0 && HasPeriod;
     private bool CanCommitPartial => _result is { Error: null } r && !HasFileErrors && HasRowErrors && r.ValidCount > 0 && HasPeriod;
+
+    protected override void OnInitialized() => DefaultSpiDates();
 
     private void ChooseType(string t)
     {
@@ -139,6 +204,8 @@
         _result = null;
         _note = null;
         _inputVersion++;
+        ClearSpi();
+        DefaultSpiDates();
     }
 
     private void OnFileChosen(InputFileChangeEventArgs e)
@@ -146,20 +213,117 @@
         _file = e.FileCount > 0 ? e.File : null;
         _result = null;
         _note = null;
+        ClearSpi(); // a file replaces rows read from SPi
+    }
+
+    private DateOnly Today => Dates.TodayAu(Clock.GetUtcNow());
+
+    // The dates a read covers by default: the fortnight stores are planning, for a benchmark,
+    // and for actuals the last fortnight and this one up to yesterday.
+    private void DefaultSpiDates()
+    {
+        var (from, to) = IsBenchmark
+            ? (Period.PlanningPeriodStart(Today), Period.PeriodEndFrom(Period.PlanningPeriodStart(Today)))
+            : (Period.AddPeriods(Period.CurrentPeriodStart(Today), -1), Today.AddDays(-1));
+        _spiFrom = from.ToIso();
+        _spiTo = to.ToIso();
+    }
+
+    // The fortnights a benchmark can be read for: two back from this one to two past planning.
+    private IEnumerable<(DateOnly Start, string Label)> Fortnights()
+    {
+        var current = Period.CurrentPeriodStart(Today);
+        var planning = Period.PlanningPeriodStart(Today);
+        for (var p = Period.AddPeriods(current, -2); p <= Period.AddPeriods(planning, 2); p = Period.AddPeriods(p, 1))
+        {
+            var label = Dates.AuRange(p, Period.PeriodEndFrom(p));
+            yield return (p, p == current ? $"{label} (this fortnight)" : p == planning ? $"{label} (planning)" : label);
+        }
+    }
+
+    // New dates make the rows already read out of date, so they go (and their check with them).
+    private void SetSpiDates(string? from, string? to)
+    {
+        if (from is not null) _spiFrom = from;
+        if (to is not null) _spiTo = to;
+        if (_spiText is null) return;
+        ClearSpi();
+        _result = null;
+        _note = null;
+    }
+
+    private void ClearSpi()
+    {
+        _spiText = null;
+        _spiName = null;
+        _spiNote = null;
+        _spiRepeats = 0;
+    }
+
+    private (DateOnly From, DateOnly To)? SpiDates()
+    {
+        if (!DateOnly.TryParseExact(_spiFrom, "yyyy-MM-dd", out var from)) return null;
+        if (IsBenchmark) return (from, from.AddDays(13));
+        return DateOnly.TryParseExact(_spiTo, "yyyy-MM-dd", out var to) ? (from, to) : null;
+    }
+
+    private async Task ReadFromSpiAsync()
+    {
+        if (SpiDates() is not { } dates) return;
+        var (from, to) = dates;
+        _busy = _reading = true;
+        _note = null;
+        _result = null;
+        _file = null;
+        _inputVersion++; // the rows read replace any file chosen
+        ClearSpi();
+        try
+        {
+            var read = await Service.ReadFromSpiAsync(_type, from, to);
+            if (read.Error is { } error)
+            {
+                _result = UploadOutcome.Failed(error);
+                return;
+            }
+            var span = $"{Dates.AuFull(from)} to {Dates.AuFull(to)}";
+            if (read.Rows == 0)
+            {
+                _spiNote = $"SPi has no {UploadTypes.Labels[_type].ToLowerInvariant()} rows for your {read.Stores} store(s) from {span}.";
+                return;
+            }
+            _spiText = read.Csv;
+            _spiName = read.FileName;
+            _spiRepeats = read.RepeatedDays;
+            _spiNote = $"Read {read.Rows} row(s) for {read.Stores} store(s) from {span}.";
+        }
+        finally
+        {
+            _busy = _reading = false;
+        }
+        await SendAsync("validate");
     }
 
     private async Task SendAsync(string mode, bool acceptPartial = false)
     {
-        if (_file is null) return;
+        if (!HasSource) return;
         _busy = true;
         _note = null;
         try
         {
-            string text;
-            await using (var stream = _file.OpenReadStream(maxAllowedSize: 200 * 1024 * 1024))
-            using (var reader = new StreamReader(stream))
-                text = await reader.ReadToEndAsync();
-            var data = await Service.SendAsync(_type, mode, acceptPartial, NeedsPeriod ? _periodEnd : null, text, _file.Name);
+            string text, name;
+            if (_spiText is not null)
+            {
+                text = _spiText;
+                name = _spiName ?? $"SPi {_type}";
+            }
+            else
+            {
+                await using (var stream = _file!.OpenReadStream(maxAllowedSize: 200 * 1024 * 1024))
+                using (var reader = new StreamReader(stream))
+                    text = await reader.ReadToEndAsync();
+                name = _file.Name;
+            }
+            var data = await Service.SendAsync(_type, mode, acceptPartial, NeedsPeriod ? _periodEnd : null, text, name);
             _result = data;
             if (data.Committed)
             {
@@ -178,6 +342,18 @@
             _busy = false;
         }
     }
+
+    // The import buttons, beside whichever source was checked (the SPi panel or the file row).
+    private RenderFragment ImportButtons => @<text>
+        @if (CanCommitAll)
+        {
+            <button type="button" @onclick="@(() => SendAsync("commit", false))" disabled="@_busy" class="@Ui.ButtonClass(ButtonKind.Accent)">Import all rows</button>
+        }
+        @if (CanCommitPartial)
+        {
+            <button type="button" @onclick="@(() => SendAsync("commit", true))" disabled="@_busy" class="@Ui.ButtonClass(ButtonKind.Accent)">@($"Import {_result!.ValidCount} valid rows (skip {_result.Errors.Count})")</button>
+        }
+    </text>;
 
     // Say so when duplicates were folded together: the row count will not match the file's
     // line count, and an unexplained gap looks like data loss. The POS file BUILDS the trade

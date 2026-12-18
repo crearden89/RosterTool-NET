@@ -24,5 +24,10 @@ public sealed class FeedsDataModule : IDataModule
         services.TryAddScoped<ICurveSource, CurveSource>();
         services.TryAddScoped<IUkgRosterFiles, UkgRosterFiles>();
         services.TryAddScoped<IFeedTokens, FeedTokens>();
+
+        // Benchmark and Actuals can also be read from the SPi views (read-only) when
+        // Roster:Spi is set; the rows then go through the same upload checks as a file.
+        services.Configure<SpiOptions>(configuration.GetSection(SpiOptions.Section));
+        services.TryAddScoped<ISpiReader, SpiReader>();
     }
 }
