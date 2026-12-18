@@ -410,6 +410,10 @@ public sealed class IngestTests : IDisposable
 
         public Task<IReadOnlyDictionary<string, Guid>> StoreCodeMapAsync(CancellationToken ct = default) => inner.StoreCodeMapAsync(ct);
 
+        public Task<IReadOnlyList<SpiStore>> StoreNumbersAsync(CancellationToken ct = default) => inner.StoreNumbersAsync(ct);
+
+        public Task<IReadOnlyDictionary<string, string>> EmployeeStoresAsync(CancellationToken ct = default) => inner.EmployeeStoresAsync(ct);
+
         public Task<IReadOnlyDictionary<Guid, IReadOnlySet<DateOnly>>> HolidaysForStoresAsync(IReadOnlyCollection<Guid> storeIds, CancellationToken ct = default) =>
             inner.HolidaysForStoresAsync(storeIds, ct);
 

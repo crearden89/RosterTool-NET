@@ -20,9 +20,10 @@ public sealed record ExistingEmployee(Guid Id, Guid StoreId, string Name, string
 /// A team member as the contacts import writes them (always active). <paramref name="Id"/> is
 /// null for a new one; <paramref name="PositionCode"/> is null when the stored position is kept.
 /// </summary>
+/// <param name="StartDate">The hire date; null when the export has none (an update then keeps the one stored).</param>
 public sealed record EmployeeImport(
     Guid? Id, Guid StoreId, string Name, string Role, string? PositionCode,
-    double ContractHours, double NotionalHours, DateOnly StartDate, string UkgId);
+    double ContractHours, double NotionalHours, DateOnly? StartDate, string UkgId);
 
 /// <summary>The replace-style tables, whose rows a newer batch supersedes per store.</summary>
 public enum StaleTable
@@ -39,6 +40,15 @@ public interface IFeedStore
 {
     /// <summary>Every store code → id (referential validation + row resolution).</summary>
     Task<IReadOnlyDictionary<string, Guid>> StoreCodeMapAsync(CancellationToken ct = default);
+
+    /// <summary>New: every store with its legacy numbers, for exports that name stores by them.</summary>
+    Task<IReadOnlyList<SpiStore>> StoreNumbersAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// New: each team member's UKG employee id → their store's code, for the leave request export,
+    /// which has no store column. An id at more than one store goes to its active record.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> EmployeeStoresAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Public holidays for a SET of stores: the national list, the state lists for the
@@ -116,6 +126,29 @@ public sealed class EfFeedStore(IRosterDbContextFactory contexts) : IFeedStore
         var stores = await db.Stores.AsNoTracking().Select(s => new { s.Id, s.Code }).ToListAsync(ct);
         var map = new Dictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var s in stores) map[s.Code] = s.Id;
+        return map;
+    }
+
+    public async Task<IReadOnlyList<SpiStore>> StoreNumbersAsync(CancellationToken ct = default)
+    {
+        await using var db = Db();
+        var stores = await db.Stores.AsNoTracking()
+            .Select(s => new { s.Code, s.LegacyStoreNumber, s.LegacyRegionNumber })
+            .ToListAsync(ct);
+        return [.. stores.Select(s => new SpiStore(s.Code, s.LegacyStoreNumber, s.LegacyRegionNumber))];
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> EmployeeStoresAsync(CancellationToken ct = default)
+    {
+        await using var db = Db();
+        var people = await db.Employees.AsNoTracking()
+            .Where(e => e.UkgId != null && e.UkgId != "")
+            .Select(e => new { e.UkgId, e.Active, Code = e.Store!.Code })
+            .ToListAsync(ct);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Active records last, so they win over an old record at a store the person has left.
+        foreach (var p in people.OrderBy(p => p.Active).ThenBy(p => p.Code, StringComparer.Ordinal))
+            map[p.UkgId!] = p.Code;
         return map;
     }
 
@@ -386,7 +419,7 @@ public sealed class EfFeedStore(IRosterDbContextFactory contexts) : IFeedStore
             row.Role = r.Role;
             row.ContractHours = r.ContractHours;
             row.NotionalHours = r.NotionalHours;
-            row.StartDate = r.StartDate;
+            if (r.StartDate is { } started) row.StartDate = started; // no hire date in the export: keep the one stored
             row.UkgId = r.UkgId;
             row.Active = true;
             if (!keepPosition) row.PositionCode = r.PositionCode;

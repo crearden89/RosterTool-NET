@@ -28,7 +28,14 @@ public sealed record ValidationResult<T>(
     IReadOnlyList<T> ValidRows,
     IReadOnlyList<RowError> Errors,
     IReadOnlyList<string> FileErrors,
-    int? DuplicatesCollapsed = null);
+    int? DuplicatesCollapsed = null)
+{
+    /// <summary>
+    /// New: rows of a national export (UKG's, covering every store) for stores that are not set
+    /// up here. Left out, not refused, and not counted in <see cref="TotalRows"/>.
+    /// </summary>
+    public int Skipped { get; init; }
+}
 
 /// <summary>
 /// A parsed and validated row carries its original file line for traceability

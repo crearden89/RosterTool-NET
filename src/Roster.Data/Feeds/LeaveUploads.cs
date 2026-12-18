@@ -17,6 +17,7 @@ public static class LeaveUploads
     private static ValidationResult<T> Referential<T>(LeaveParseResult<T> parsed, IReadOnlySet<string> validStoreCodes)
         where T : IFeedRow
     {
+        if (parsed.FileErrors.Count > 0) return new ValidationResult<T>(0, [], [], parsed.FileErrors);
         var errors = new List<RowError>(parsed.Errors);
         var validRows = new List<T>();
         foreach (var r in parsed.Rows)
@@ -35,32 +36,47 @@ public static class LeaveUploads
             validRows,
             Duplicates.ByRow(errors),
             [],
-            parsed.Collapsed ?? 0);
+            parsed.Collapsed ?? 0)
+        {
+            Skipped = parsed.Skipped,
+        };
     }
 
-    public static ValidationResult<ParsedLiabilityRow> ValidateLeaveLiability(string text, IReadOnlySet<string> validStoreCodes)
+    public static ValidationResult<ParsedLiabilityRow> ValidateLeaveLiability(string text, IReadOnlySet<string> validStoreCodes) =>
+        ValidateLeaveLiability(text, new FeedStores(validStoreCodes));
+
+    public static ValidationResult<ParsedLiabilityRow> ValidateLeaveLiability(string text, FeedStores stores)
     {
-        var parsed = UkgLeave.ParseLiability(text);
-        if (parsed.Rows.Count == 0 && parsed.Errors.Count == 0)
+        var parsed = UkgLeave.ParseLiability(text, stores);
+        if (parsed.FileErrors.Count == 0 && parsed.Rows.Count == 0 && (parsed.Errors.Count == 0 || parsed.Skipped > 0))
         {
-            return new ValidationResult<ParsedLiabilityRow>(0, [], [],
+            return new ValidationResult<ParsedLiabilityRow>(parsed.Errors.Count, [], parsed.Errors,
             [
-                "No data rows found. Check this is the UKG Leave Liability export and that it carries a StoreID column.",
-            ]);
+                parsed.Skipped > 0
+                    ? $"None of the file's {parsed.Skipped} rows are for a store set up here. The export names stores by legacy " +
+                      "number (Location, e.g. 501043): check the stores' legacy store numbers under Store Attributes."
+                    : "No data rows found. Check this is the UKG Leave Liability export, with a Location (or StoreID) column.",
+            ]) { Skipped = parsed.Skipped };
         }
-        return Referential(parsed, validStoreCodes);
+        return Referential(parsed, stores.Codes);
     }
 
-    public static ValidationResult<ParsedRequestRow> ValidateLeaveRequests(string text, IReadOnlySet<string> validStoreCodes)
+    public static ValidationResult<ParsedRequestRow> ValidateLeaveRequests(string text, IReadOnlySet<string> validStoreCodes) =>
+        ValidateLeaveRequests(text, new FeedStores(validStoreCodes));
+
+    public static ValidationResult<ParsedRequestRow> ValidateLeaveRequests(string text, FeedStores stores)
     {
-        var parsed = UkgLeave.ParseLeaveRequests(text);
-        if (parsed.Rows.Count == 0 && parsed.Errors.Count == 0)
+        var parsed = UkgLeave.ParseLeaveRequests(text, stores);
+        if (parsed.FileErrors.Count == 0 && parsed.Rows.Count == 0 && (parsed.Errors.Count == 0 || parsed.Skipped > 0))
         {
-            return new ValidationResult<ParsedRequestRow>(0, [], [],
+            return new ValidationResult<ParsedRequestRow>(parsed.Errors.Count, [], parsed.Errors,
             [
-                "No data rows found. Check this is the UKG Leave Request Dataview and that it carries a StoreID column.",
-            ]);
+                parsed.Skipped > 0
+                    ? $"None of the file's {parsed.Skipped} bookings are for a team member here. The export has no store " +
+                      "column, so each booking goes to its team member's store: import UKG Contacts first."
+                    : "No data rows found. Check this is the UKG leave request export (Leave Request Dataview or ESS Leave Request Detail).",
+            ]) { Skipped = parsed.Skipped };
         }
-        return Referential(parsed, validStoreCodes);
+        return Referential(parsed, stores.Codes);
     }
 }

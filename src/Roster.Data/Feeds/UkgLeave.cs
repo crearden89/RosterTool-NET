@@ -23,7 +23,14 @@ namespace Roster.Data.Feeds;
 /// <param name="StoreCodes">Store codes seen in the file, for the "expected vs actual" upload note.</param>
 /// <param name="Collapsed">Rows that exactly repeated another row and were kept once.</param>
 public sealed record LeaveParseResult<T>(
-    IReadOnlyList<T> Rows, IReadOnlyList<RowError> Errors, IReadOnlyList<string> StoreCodes, int? Collapsed = null);
+    IReadOnlyList<T> Rows, IReadOnlyList<RowError> Errors, IReadOnlyList<string> StoreCodes, int? Collapsed = null)
+{
+    /// <summary>New: rows for stores (or people) not set up here, left out.</summary>
+    public int Skipped { get; init; }
+
+    /// <summary>New: why the whole file cannot load (a column it must have is missing).</summary>
+    public IReadOnlyList<string> FileErrors { get; init; } = [];
+}
 
 public static class LiabilityHeaders
 {
@@ -70,6 +77,14 @@ public static class RequestHeaders
     public const string EndDate = "End Date";
     public const string Status = "Status";
     public const string Approver = "Approver";
+
+    // New: the ESS Leave Request Detail export names the same things differently, and has no
+    // store column at all (a booking's store is its team member's).
+    public const string Employee = "Employee";
+    public const string RequestName = "Request Name";
+    public const string RequestStatus = "Request Status";
+    public const string ItemStart = "Time-off Request Item Start Date";
+    public const string ItemEnd = "Time-off Request Item End Date";
 }
 
 /// <summary>One booking on the Leave Request dataview.</summary>
@@ -88,19 +103,19 @@ public sealed record ParsedRequestRow(
 public static partial class UkgLeave
 {
     /// <summary>
-    /// Strip UKG's preamble and parse the remainder. <paramref name="anchor"/> is a header that
-    /// must appear in the real header row.
+    /// Strip UKG's preamble and parse the remainder. <paramref name="anchors"/> are headers of
+    /// which one must appear in the real header row (several, where exports name it differently).
     /// </summary>
-    public static ParsedCsv ParseUkgExport(string text, string anchor)
+    public static ParsedCsv ParseUkgExport(string text, params string[] anchors)
     {
         // text.split(/\r?\n/)
         var lines = text.Split('\n').Select(l => l.EndsWith('\r') ? l[..^1] : l).ToList();
-        var wanted = JsText.ToLower(anchor);
+        var wanted = anchors.Select(JsText.ToLower).ToHashSet(StringComparer.Ordinal);
         var start = 0;
         for (var i = 0; i < Math.Min(lines.Count, 40); i++)
         {
             var cells = lines[i].Split(',').Select(c => JsText.ToLower(StripQuotes(Js.Trim(c))));
-            if (cells.Contains(wanted))
+            if (cells.Any(wanted.Contains))
             {
                 start = i;
                 break;
@@ -163,14 +178,43 @@ public static partial class UkgLeave
     /// <summary>A cell by header (case-insensitive), "" when absent.</summary>
     internal static string Get(CsvRow row, string header) => Cell(row, header) ?? "";
 
+    /// <summary>The file's own name for the first of <paramref name="names"/> it has (case-insensitive), or null.</summary>
+    internal static string? Header(IReadOnlyList<string> headers, params string[] names)
+    {
+        foreach (var name in names)
+            foreach (var header in headers)
+                if (JsText.ToLower(header) == JsText.ToLower(name)) return header;
+        return null;
+    }
+
     // ─── Liability export ────────────────────────────────────────────────────────
 
-    public static LeaveParseResult<ParsedLiabilityRow> ParseLiability(string text)
+    public static LeaveParseResult<ParsedLiabilityRow> ParseLiability(string text) =>
+        ParseLiability(text, new FeedStores(new HashSet<string>(StringComparer.Ordinal)));
+
+    /// <summary>
+    /// The Leave Liability export. A row's store is its StoreID (older exports) or its Location,
+    /// a legacy number with the region joined on (501043); rows for stores not set up here are
+    /// left out (<see cref="LeaveParseResult{T}.Skipped"/>).
+    /// </summary>
+    public static LeaveParseResult<ParsedLiabilityRow> ParseLiability(string text, FeedStores stores)
     {
-        var rows = ParseUkgExport(text, LiabilityHeaders.EmployeeName).Rows;
+        var parsed = ParseUkgExport(text, LiabilityHeaders.EmployeeName);
+        var rows = parsed.Rows;
         var output = new List<ParsedLiabilityRow>();
         var errors = new List<RowError>();
         var codes = new HashSet<string>(StringComparer.Ordinal);
+        var skipped = 0;
+
+        // New: a file without the balances is not this export (the Contact Details one shares its
+        // first columns), and loading it would have recorded everyone's balances as zero.
+        var missing = new[] { LiabilityHeaders.Sick, LiabilityHeaders.Annual }.Where(h => Header(parsed.Headers, h) is null).ToList();
+        if (rows.Count > 0 && missing.Count > 0)
+            return new LeaveParseResult<ParsedLiabilityRow>([], [], [])
+            {
+                FileErrors = [$"Missing column(s): {string.Join(", ", missing)}. Check this is the UKG Leave Liability export."],
+            };
+        var where = new UkgStores(stores, parsed.Headers, rows);
 
         // Every balance is checked, not only the contract: an unreadable Sick or
         // Banked cell used to pass and then stop the write halfway through.
@@ -189,15 +233,21 @@ public static partial class UkgLeave
         {
             var r = rows[i];
             var line = i + 2;
-            var storeCode = JsText.ToUpper(Get(r, LiabilityHeaders.StoreCode));
             var name = Get(r, LiabilityHeaders.EmployeeName);
             var empId = Get(r, LiabilityHeaders.EmployeeId);
             if (name.Length == 0 && empId.Length == 0) continue; // trailing blank line
-            if (storeCode.Length == 0)
+            var store = where.Of(r);
+            if (store.Outcome == UkgStores.NotHere)
             {
-                errors.Add(new RowError(line, null, LiabilityHeaders.StoreCode, "Missing StoreID"));
+                skipped++;
                 continue;
             }
+            if (store.Problem is { } problem)
+            {
+                errors.Add(new RowError(line, store.Code, store.Field, problem));
+                continue;
+            }
+            var storeCode = store.Code!;
             if (empId.Length == 0)
             {
                 errors.Add(new RowError(line, storeCode, LiabilityHeaders.EmployeeId, "Missing Employee ID"));
@@ -245,31 +295,71 @@ public static partial class UkgLeave
             dupes.Rows,
             Duplicates.ByRow([.. errors, .. dupes.Errors.Select(e => e with { Field = LiabilityHeaders.EmployeeId })]),
             Js.SortDefault([.. codes]),
-            dupes.Collapsed);
+            dupes.Collapsed)
+        {
+            Skipped = skipped,
+        };
     }
 
     // ─── Request export ──────────────────────────────────────────────────────────
 
-    public static LeaveParseResult<ParsedRequestRow> ParseLeaveRequests(string text)
+    public static LeaveParseResult<ParsedRequestRow> ParseLeaveRequests(string text) =>
+        ParseLeaveRequests(text, new FeedStores(new HashSet<string>(StringComparer.Ordinal)));
+
+    /// <summary>
+    /// The Leave Request dataview, or the ESS Leave Request Detail export that replaced it
+    /// (Request Name, Request Status, Time-off Request Item Start/End Date). The newer export has
+    /// no store column: a booking's store is its team member's, found by Employee ID, so import
+    /// UKG Contacts first. Bookings of people not here are left out.
+    /// </summary>
+    public static LeaveParseResult<ParsedRequestRow> ParseLeaveRequests(string text, FeedStores stores)
     {
-        var rows = ParseUkgExport(text, RequestHeaders.LeaveType).Rows;
+        var parsed = ParseUkgExport(text, RequestHeaders.LeaveType, RequestHeaders.RequestName);
+        var rows = parsed.Rows;
         var output = new List<ParsedRequestRow>();
         var errors = new List<RowError>();
         var codes = new HashSet<string>(StringComparer.Ordinal);
+        var skipped = 0;
+
+        var typeColumn = Header(parsed.Headers, RequestHeaders.LeaveType, RequestHeaders.RequestName);
+        var startColumn = Header(parsed.Headers, RequestHeaders.StartDate, RequestHeaders.ItemStart);
+        var endColumn = Header(parsed.Headers, RequestHeaders.EndDate, RequestHeaders.ItemEnd);
+        var nameColumn = Header(parsed.Headers, RequestHeaders.EmployeeName, RequestHeaders.Employee) ?? RequestHeaders.EmployeeName;
+        var statusColumn = Header(parsed.Headers, RequestHeaders.Status, RequestHeaders.RequestStatus) ?? RequestHeaders.Status;
+        if (rows.Count > 0 && (typeColumn is null || startColumn is null || endColumn is null))
+        {
+            var missing = new[]
+            {
+                typeColumn is null ? $"{RequestHeaders.LeaveType} (or {RequestHeaders.RequestName})" : null,
+                startColumn is null ? $"{RequestHeaders.StartDate} (or {RequestHeaders.ItemStart})" : null,
+                endColumn is null ? $"{RequestHeaders.EndDate} (or {RequestHeaders.ItemEnd})" : null,
+            }.OfType<string>();
+            return new LeaveParseResult<ParsedRequestRow>([], [], [])
+            {
+                FileErrors = [$"Missing column(s): {string.Join(", ", missing)}. Check this is the UKG leave request export."],
+            };
+        }
+        var where = new UkgStores(stores, parsed.Headers, rows);
 
         for (var i = 0; i < rows.Count; i++)
         {
             var r = rows[i];
             var line = i + 2;
-            var storeCode = JsText.ToUpper(Get(r, RequestHeaders.StoreCode));
             var empId = Get(r, RequestHeaders.EmployeeId);
-            var type = Get(r, RequestHeaders.LeaveType);
+            var type = Get(r, typeColumn ?? RequestHeaders.LeaveType);
             if (empId.Length == 0 && type.Length == 0) continue;
-            if (storeCode.Length == 0)
+            var store = where.Of(r, empId);
+            if (store.Outcome == UkgStores.NotHere)
             {
-                errors.Add(new RowError(line, null, RequestHeaders.StoreCode, "Missing StoreID"));
+                skipped++;
                 continue;
             }
+            if (store.Problem is { } problem)
+            {
+                errors.Add(new RowError(line, store.Code, store.Field, problem));
+                continue;
+            }
+            var storeCode = store.Code!;
             // A booking without an employee is nobody's leave - and two of them on the
             // same dates collapsed into one, so one person's leave disappeared.
             if (empId.Length == 0)
@@ -277,18 +367,18 @@ public static partial class UkgLeave
                 errors.Add(new RowError(line, storeCode, RequestHeaders.EmployeeId, "Missing Employee ID"));
                 continue;
             }
-            var start = UkgDate(Get(r, RequestHeaders.StartDate));
-            var end = UkgDate(Get(r, RequestHeaders.EndDate));
+            var start = UkgDate(Get(r, startColumn!));
+            var end = UkgDate(Get(r, endColumn!));
             if (start is null || end is null)
             {
                 errors.Add(new RowError(
-                    line, storeCode, start is not null ? RequestHeaders.EndDate : RequestHeaders.StartDate,
-                    "Unparseable or impossible date (expected DD-MM-YYYY)"));
+                    line, storeCode, start is not null ? endColumn! : startColumn!,
+                    "Unparseable or impossible date (expected DD/MM/YYYY or DD-MM-YYYY)"));
                 continue;
             }
             if (string.CompareOrdinal(end, start) < 0)
             {
-                errors.Add(new RowError(line, storeCode, RequestHeaders.EndDate, "End Date is before Start Date"));
+                errors.Add(new RowError(line, storeCode, endColumn!, "End Date is before Start Date"));
                 continue;
             }
             codes.Add(storeCode);
@@ -297,14 +387,14 @@ public static partial class UkgLeave
                 Row: line,
                 StoreCode: storeCode,
                 UkgEmployeeId: empId,
-                EmployeeName: Get(r, RequestHeaders.EmployeeName),
+                EmployeeName: Get(r, nameColumn),
                 LeaveType: type,
                 StartDate: Date(start),
                 EndDate: Date(end),
-                Status: Get(r, RequestHeaders.Status),
+                Status: Get(r, statusColumn),
                 Approver: approver.Length > 0 ? approver : null));
         }
 
-        return new LeaveParseResult<ParsedRequestRow>(output, errors, Js.SortDefault([.. codes]));
+        return new LeaveParseResult<ParsedRequestRow>(output, errors, Js.SortDefault([.. codes])) { Skipped = skipped };
     }
 }

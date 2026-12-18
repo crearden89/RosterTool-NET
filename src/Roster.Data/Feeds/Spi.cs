@@ -418,9 +418,15 @@ public sealed class SpiStoreMap
     public int? LegacyNumberOf(string code) => _numbers.TryGetValue(code, out var n) ? n : null;
 
     /// <summary>The app's store for an SPi row (its region and legacy store number), or null for a store not here.</summary>
-    public string? CodeFor(int? region, int store) =>
-        region is { } r && _inRegion.TryGetValue((r, store), out var code) ? code
-        : _anyRegion.TryGetValue(store, out var any) ? any
+    public string? CodeFor(int? region, int store) => Find(region, store)?.Code;
+
+    /// <summary>
+    /// <see cref="CodeFor"/>, saying also whether the store was found in its region (a legacy
+    /// region set on it) or by its number alone (in any region).
+    /// </summary>
+    public (string Code, bool InRegion)? Find(int? region, int store) =>
+        region is { } r && _inRegion.TryGetValue((r, store), out var code) ? (code, true)
+        : _anyRegion.TryGetValue(store, out var any) ? (any, false)
         : null;
 
     public static SpiStoreMap Build(IEnumerable<SpiStore> stores)
