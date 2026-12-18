@@ -117,7 +117,7 @@
     {
         <div class="mt-4">
             <p class="text-sm text-[var(--ui-ink)]">
-                @($"{result.TotalRows} row(s) parsed · {result.ValidCount} valid · {result.Errors.Count} with errors")@(result.DuplicatesCollapsed is > 0 and var d ? $" · {d} exact {(d == 1 ? "copy" : "copies")} of another row (loaded once)" : "")
+                @($"{result.TotalRows} row(s) parsed · {result.ValidCount} valid · {result.Errors.Count} with errors")@(result.DuplicatesCollapsed is > 0 and var d ? $" · {d} exact {(d == 1 ? "copy" : "copies")} of another row (loaded once)" : "")@(result.Skipped > 0 ? $" · {result.Skipped} for stores not set up here (left out)" : "")
             </p>
 
             @if (HasFileErrors)
@@ -170,9 +170,9 @@
         ["benchmark"] = "One row per store per day for the fortnight.",
         ["actuals"] = "One row per store per day, with Kronos hours and the six labour groups.",
         ["pos_quarter_hour"] = "Hourly and Quarterly POS Statistics: four weeks of customers and items per 15 minutes, split manned vs self-checkout. The trade curve and the Load Running customer figure derive from it at read time - this file IS the curve's source.",
-        ["leave_liability"] = "UKG Leave Liability export - balances as at a pay period. Network-wide: one file covers every store. Re-uploading a period supersedes it.",
-        ["leave_requests"] = "UKG Leave Request Dataview - the full-year booking ledger. Each store in the file has its bookings replaced.",
-        ["contacts"] = "UKG Contact Details export - creates or updates Team Members: name (kept in UKG's prefix format), position, fortnightly contract, notional hours and start date. SM/ASM year bands aren't in the export, so set those by hand after importing. The store must already exist under Store Attributes.",
+        ["leave_liability"] = "UKG Leave Liability export - balances as at a pay period. Network-wide: rows are matched to your stores by Location (the legacy number, e.g. 501043) and the rest are left out. Re-uploading a period supersedes it.",
+        ["leave_requests"] = "UKG ESS Leave Request Detail (or the older Leave Request Dataview). It has no store column, so each booking goes to its team member's store: import UKG Contacts first. Each store in the file has its bookings replaced, so export the whole date range you want kept.",
+        ["contacts"] = "UKG Contact Details export - creates or updates Team Members: name (kept in UKG's prefix format), position, fortnightly contract, notional hours and start date (Hire Date; a blank one keeps the start date already set). Rows are matched to your stores by Location (the legacy number, e.g. 501043), set under Store Attributes. SM/ASM year bands aren't in the export, so set those by hand after importing.",
     };
 
     /// <summary>Called after an import, so the page's recent uploads refresh.</summary>
@@ -379,6 +379,7 @@
         var created = data.CreatedRows ?? 0;
         var updated = data.UpdatedRows ?? 0;
         var note = $"Imported {data.AcceptedRows} row(s) successfully.";
+        if (data.Skipped > 0) note += $" {data.Skipped} row(s) for stores not set up here were left out.";
         if (created + updated > 0) note += $" {created} team member(s) created, {updated} updated.";
         if (dupes > 0)
             note += type == "leave_requests"

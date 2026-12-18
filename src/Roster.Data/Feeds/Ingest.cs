@@ -30,6 +30,10 @@ public record IngestValidation
     /// </summary>
     [JsonPropertyOrder(8), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DuplicatesCollapsed { get; init; }
+
+    /// <summary>New: rows of a national export for stores not set up here, left out (not refused).</summary>
+    [JsonPropertyOrder(12), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Skipped { get; init; }
 }
 
 /// <summary>What committing an upload did (mode=commit).</summary>
@@ -129,24 +133,35 @@ public sealed partial class UploadIngest(
         new(store, clock, new BenchmarkCsvFeed(), new ActualsCsvFeed(), new LeaveLiabilityCsvFeed(),
             new LeaveRequestsCsvFeed(), new ContactsCsvFeed(), new PosQuarterHourCsvFeed(), logger);
 
-    private ValidationResult<IFeedRow> ValidateByType(string type, string text, IReadOnlySet<string> codes) => type switch
+    private ValidationResult<IFeedRow> ValidateByType(string type, string text, FeedStores stores) => type switch
     {
-        FeedTypes.Benchmark => Erase(benchmark.Validate(text, codes)),
-        FeedTypes.Actuals => Erase(actuals.Validate(text, codes)),
-        FeedTypes.LeaveLiability => Erase(leaveLiability.Validate(text, codes)),
-        FeedTypes.LeaveRequests => Erase(leaveRequests.Validate(text, codes)),
-        FeedTypes.Contacts => Erase(contacts.Validate(text, codes)),
-        FeedTypes.PosQuarterHour => Erase(posQuarterHour.Validate(text, codes)),
+        FeedTypes.Benchmark => Erase(benchmark.Validate(text, stores)),
+        FeedTypes.Actuals => Erase(actuals.Validate(text, stores)),
+        FeedTypes.LeaveLiability => Erase(leaveLiability.Validate(text, stores)),
+        FeedTypes.LeaveRequests => Erase(leaveRequests.Validate(text, stores)),
+        FeedTypes.Contacts => Erase(contacts.Validate(text, stores)),
+        FeedTypes.PosQuarterHour => Erase(posQuarterHour.Validate(text, stores)),
         _ => throw new ArgumentException($"Unknown upload type '{type}'", nameof(type)),
     };
 
     private static ValidationResult<IFeedRow> Erase<T>(ValidationResult<T> r) where T : class, IFeedRow =>
-        new(r.TotalRows, r.ValidRows.Cast<IFeedRow>().ToList(), r.Errors, r.FileErrors, r.DuplicatesCollapsed);
+        new(r.TotalRows, r.ValidRows.Cast<IFeedRow>().ToList(), r.Errors, r.FileErrors, r.DuplicatesCollapsed) { Skipped = r.Skipped };
+
+    // The stores an upload can name: their codes, and for UKG's national exports their legacy
+    // numbers (a Location such as 501043) and, for leave requests, the team members' UKG ids.
+    private async Task<FeedStores> StoresForAsync(string type, IReadOnlyDictionary<string, Guid> map, CancellationToken ct)
+    {
+        var codes = map.Keys.ToHashSet(StringComparer.Ordinal);
+        if (type is not (FeedTypes.LeaveLiability or FeedTypes.LeaveRequests or FeedTypes.Contacts)) return new FeedStores(codes);
+        var legacy = SpiStoreMap.Build(await store.StoreNumbersAsync(ct));
+        var employees = type == FeedTypes.LeaveRequests ? await store.EmployeeStoresAsync(ct) : null;
+        return new FeedStores(codes, legacy, employees);
+    }
 
     public async Task<IngestValidation> ValidateUploadAsync(string type, string text, CancellationToken ct = default)
     {
-        var codes = (await store.StoreCodeMapAsync(ct)).Keys.ToHashSet(StringComparer.Ordinal);
-        var result = ValidateByType(type, text, codes);
+        var map = await store.StoreCodeMapAsync(ct);
+        var result = ValidateByType(type, text, await StoresForAsync(type, map, ct));
         return new IngestValidation
         {
             Type = type,
@@ -155,6 +170,7 @@ public sealed partial class UploadIngest(
             Errors = result.Errors,
             FileErrors = result.FileErrors,
             DuplicatesCollapsed = result.DuplicatesCollapsed ?? 0,
+            Skipped = result.Skipped,
         };
     }
 
@@ -163,7 +179,7 @@ public sealed partial class UploadIngest(
         UploadOptions? options = null, CancellationToken ct = default)
     {
         var map = await store.StoreCodeMapAsync(ct);
-        var result = ValidateByType(type, text, map.Keys.ToHashSet(StringComparer.Ordinal));
+        var result = ValidateByType(type, text, await StoresForAsync(type, map, ct));
         return await CommitAsync(type, result, map, filename, uploadedBy, acceptPartial, options ?? new UploadOptions(), ct);
     }
 
@@ -212,6 +228,7 @@ public sealed partial class UploadIngest(
             ValidCount = result.ValidRows.Count,
             Errors = result.Errors,
             FileErrors = result.FileErrors,
+            Skipped = result.Skipped,
             Committed = false,
             AcceptedRows = 0,
             BatchId = null,

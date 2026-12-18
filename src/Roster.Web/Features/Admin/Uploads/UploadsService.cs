@@ -32,6 +32,10 @@ public sealed record UploadOutcome
     public int? CreatedRows { get; init; }
     public int? UpdatedRows { get; init; }
     public IReadOnlyList<PosDerivationReport>? PosReports { get; init; }
+
+    /// <summary>New: rows of a national export for stores (or people) not set up here, left out.</summary>
+    public int Skipped { get; init; }
+
     public string? Error { get; init; }
 
     public static UploadOutcome Failed(string error) => new() { Error = error };
@@ -50,6 +54,7 @@ public sealed record UploadOutcome
             CreatedRows = c.CreatedRows,
             UpdatedRows = c.UpdatedRows,
             PosReports = c.PosReports,
+            Skipped = c.Skipped,
         },
         _ => new UploadOutcome
         {
@@ -58,6 +63,7 @@ public sealed record UploadOutcome
             Errors = v.Errors,
             FileErrors = v.FileErrors,
             DuplicatesCollapsed = v.DuplicatesCollapsed,
+            Skipped = v.Skipped,
         },
     };
 }

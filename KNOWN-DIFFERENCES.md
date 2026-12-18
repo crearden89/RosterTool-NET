@@ -117,6 +117,14 @@ editions.
 - **Update from SPi.** One button reads both feeds and imports only what is new or changed: the
   benchmark fortnights from last to the one after planning (each whole, once SPi has all 14 days),
   and actuals from where each store's stopped to yesterday. *Numbers: no* (the same import).
+- **UKG's current exports.** Contact Details and Leave Liability now cover every store and name a
+  row's store by Location (the legacy number with its region joined on, e.g. 501043) rather than a
+  StoreID column; the ESS Leave Request Detail export renames its columns and has no store at all,
+  so a booking goes to its team member's store (import Contacts first). Rows for stores not set up
+  here are left out and counted, not refused. A blank Hire Date keeps the stored start date;
+  Probation End Date is not used. A store left as "the number in its code" whose number appears
+  in two regions of a file is refused until it has its legacy region. Files with a StoreID column
+  load as before. *Numbers: no.*
 - **Legacy store numbers.** A store can carry the legacy store number (and region) SPi reports it
   by, where that is not the number in its code; Store Attributes sets them from a list or by hand.
   New columns `stores.legacy_store_number` and `stores.legacy_region_number` (migration
