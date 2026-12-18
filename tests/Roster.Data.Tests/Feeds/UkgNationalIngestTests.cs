@@ -137,4 +137,30 @@ public sealed class UkgNationalIngestTests : IDisposable
         var snapshot = db.LeaveLiabilitySnapshots.AsNoTracking().Single();
         Assert.Equal(("G035", "501035", 21.97, 16.32), (codes[snapshot.StoreId], snapshot.UkgLocation, snapshot.SickHours, snapshot.AnnualHours));
     }
+
+    [Fact]
+    public async Task A_pos_file_by_store_region_loads_with_the_region_chosen()
+    {
+        // A week of one quarter-hour for legacy store 35 (G035, region 501) and store 77 (not here).
+        var lines = new List<string> { "Textbox31,Store_Region,RegisterType1,Period,DataGroup,Interval,value,OpeningHours" };
+        foreach (var store in new[] { "35", "77" })
+            for (var day = 1; day <= 7; day++)
+                foreach (var (type, group, value) in new[] { ("M", "2. Customer Count", "7"), ("S", "2. Customer Count", "3"), ("M", "5. Items Scanned", "120"), ("S", "5. Items Scanned", "45") })
+                    lines.Add($"Date,{store},{type},{day}/08/2026,{group},08:30 - 08:45,{value},-");
+        var pos = string.Join("\n", lines);
+
+        var unchosen = await _ingest.ValidateUploadAsync(FeedTypes.PosQuarterHour, pos);
+        Assert.Contains("choose the legacy region", Assert.Single(unchosen.FileErrors));
+
+        var options = new UploadOptions(null, LegacyRegion: 501);
+        var check = await _ingest.ValidateUploadAsync(FeedTypes.PosQuarterHour, pos, options);
+        Assert.Equal((7, 28), (check.ValidCount, check.Skipped));
+
+        var commit = await _ingest.CommitUploadAsync(FeedTypes.PosQuarterHour, pos, "pos.csv", null, acceptPartial: false, options);
+
+        Assert.True(commit.Committed);
+        using var db = _db.System();
+        var g035 = db.Stores.Single(s => s.Code == "G035").Id;
+        Assert.Equal(7, db.PosIntervalStats.Count(p => p.StoreId == g035));
+    }
 }

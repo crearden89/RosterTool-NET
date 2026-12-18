@@ -36,6 +36,8 @@ public static partial class FeedEndpoints
         var acceptPartial = (form.TryGetValue("acceptPartial", out var a) ? a[0] ?? "" : "false") == "true";
         // Leave Liability is a point-in-time snapshot with no period of its own.
         var periodEnd = form.TryGetValue("periodEnd", out var p) && !string.IsNullOrEmpty(p[0]) ? p[0] : null;
+        // New: a POS file naming stores by Store_Region (no region of its own) takes the legacy region.
+        var region = form.TryGetValue("region", out var g) && int.TryParse(g[0], out var r) && r > 0 ? r : (int?)null;
 
         if (file is null) return Error("No file provided", StatusCodes.Status400BadRequest);
         string text;
@@ -44,9 +46,10 @@ public static partial class FeedEndpoints
 
         try
         {
+            var options = new UploadOptions(periodEnd, region);
             if (mode == "commit")
-                return Results.Json<object>(await ingest.CommitUploadAsync(type, text, file.FileName, user.Id, acceptPartial, new UploadOptions(periodEnd), ct));
-            return Results.Json<object>(await ingest.ValidateUploadAsync(type, text, ct));
+                return Results.Json<object>(await ingest.CommitUploadAsync(type, text, file.FileName, user.Id, acceptPartial, options, ct));
+            return Results.Json<object>(await ingest.ValidateUploadAsync(type, text, options, ct));
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -84,12 +87,15 @@ public static partial class FeedEndpoints
             text = await reader.ReadToEndAsync(ct);
         if (Js.Trim(text).Length == 0) return Error("Empty body - send CSV text", StatusCodes.Status400BadRequest);
         var dryRun = http.Request.Query.TryGetValue("mode", out var mode) && mode[0] == "validate";
+        // New: ?region=501 for a POS file that names stores by Store_Region (no region of its own).
+        var options = new UploadOptions(null,
+            http.Request.Query.TryGetValue("region", out var g) && int.TryParse(g[0], out var r) && r > 0 ? r : null);
 
         try
         {
             IngestValidation result = dryRun
-                ? await ingest.ValidateUploadAsync(type, text, ct)
-                : await ingest.CommitUploadAsync(type, text, $"api:{feed.Label}", null, true, null, ct);
+                ? await ingest.ValidateUploadAsync(type, text, options, ct)
+                : await ingest.CommitUploadAsync(type, text, $"api:{feed.Label}", null, true, options, ct);
             await tokens.TouchAsync(feed.Id, ct);
             // File-level failures (bad headers etc.) mean nothing was written - use a
             // 422 so a sync job's plain status check catches it.

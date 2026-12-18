@@ -42,6 +42,12 @@ public sealed class FeedStores(
 
     /// <summary>A team member's UKG employee id → their store's code.</summary>
     public IReadOnlyDictionary<string, string> Employees { get; } = employees ?? new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The legacy region chosen at upload time, for a file that names its stores by legacy store
+    /// number alone (the POS export's Store_Region); null when none was chosen.
+    /// </summary>
+    public int? Region { get; init; }
 }
 
 /// <summary>Reads one delivery of a feed into validated rows.</summary>
@@ -84,7 +90,9 @@ public sealed class PosQuarterHourCsvFeed : IFeedParser<PosQuarterHourRow>
 {
     public string Type => FeedTypes.PosQuarterHour;
     public ValidationResult<PosQuarterHourRow> Validate(string text, IReadOnlySet<string> validStoreCodes) =>
-        PosQuarterHour.ValidatePosQuarterHour(text, validStoreCodes);
+        PosQuarterHour.ValidatePosQuarterHour(text, new FeedStores(validStoreCodes));
+    public ValidationResult<PosQuarterHourRow> Validate(string text, FeedStores stores) =>
+        PosQuarterHour.ValidatePosQuarterHour(text, stores);
 }
 
 /// <summary>The UKG Leave Liability export (lib/csv/leaveUploads).</summary>

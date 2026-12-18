@@ -193,4 +193,91 @@ public class PosQuarterHourTests
         var mon = Assert.Single(week[0]);
         Assert.Equal("09:00:00", mon.BlockTime);
     }
+
+    // ─── The current export: Store_Region (a legacy store number), region chosen at upload ───
+
+    private const string RegionHead = "Textbox31,Store_Region,RegisterType1,Period,DataGroup,Interval,value,OpeningHours";
+
+    // A week of one quarter-hour for each store number given (every weekday, as a curve needs).
+    private static string Week(params string[] storeNumbers) => string.Join("\n",
+        new[] { RegionHead }.Concat(
+            from store in storeNumbers
+            from day in Enumerable.Range(1, 7)
+            from line in new[] { ("M", Cust, "7"), ("S", Cust, "3"), ("M", Item, "120"), ("S", Item, "45") }
+            select $"Date,{store},{line.Item1},{day}/08/2026,{line.Item2},08:30 - 08:45,{line.Item3},-"));
+
+    private static FeedStores Ours(int? region, params SpiStore[] stores) =>
+        new(stores.Select(s => s.Code).ToHashSet(), SpiStoreMap.Build(stores)) { Region = region };
+
+    // G512 is legacy store 35 and G036 legacy 36, both in region 501; G620 is region 502's store 35.
+    private static readonly SpiStore[] Mapped = [new("G512", 35, 501), new("G036", 36, 501), new("G620", 35, 502)];
+
+    [Fact]
+    public void Store_region_finds_each_store_in_the_region_chosen()
+    {
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("35", "36", "99"), Ours(501, Mapped));
+
+        Assert.Empty(r.FileErrors);
+        Assert.Empty(r.Errors);
+        Assert.Equal(28, r.Skipped); // store 99 is not set up here
+        Assert.Equal(["G036", "G512"], r.ValidRows.Select(b => b.StoreCode).Distinct().Order());
+        var block = r.ValidRows.First(b => b.StoreCode == "G512");
+        Assert.Equal((7, 3, 120, 45), (block.McoCustomers, block.ScoCustomers, block.McoItems, block.ScoItems));
+    }
+
+    [Fact]
+    public void The_other_region_takes_the_other_store()
+    {
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("35"), Ours(502, Mapped));
+
+        Assert.Equal(["G620"], r.ValidRows.Select(b => b.StoreCode).Distinct());
+    }
+
+    [Fact]
+    public void Without_a_region_chosen_the_file_asks_for_one()
+    {
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("35"), Ours(null, Mapped));
+
+        Assert.Contains("choose the legacy region", Assert.Single(r.FileErrors));
+        Assert.Empty(r.ValidRows);
+    }
+
+    [Fact]
+    public void A_store_known_only_by_its_codes_number_is_left_out_with_a_note()
+    {
+        // G035 has no legacy region: a file of one region cannot show store 35 is it.
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("35", "36"), Ours(501, new SpiStore("G035"), new SpiStore("G036", 36, 501)));
+
+        Assert.Equal(["G036"], r.ValidRows.Select(b => b.StoreCode).Distinct());
+        Assert.Equal(28, r.Skipped);
+        var note = Assert.Single(r.Notes);
+        Assert.Contains("G035 is legacy store 35 with no legacy region set", note);
+        Assert.Contains("region 501's store 35", note);
+        Assert.Contains("set G035's legacy region", note);
+    }
+
+    [Fact]
+    public void A_number_with_its_region_joined_on_needs_no_region_chosen()
+    {
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("501035", "502035"), Ours(null, Mapped));
+
+        Assert.Empty(r.FileErrors);
+        Assert.Equal(["G512", "G620"], r.ValidRows.Select(b => b.StoreCode).Distinct().Order());
+    }
+
+    [Fact]
+    public void A_file_with_none_of_the_stores_here_says_what_to_check()
+    {
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("99"), Ours(501, Mapped));
+
+        Assert.Contains("None of the file's 28 rows are for a store set up here in region 501", Assert.Single(r.FileErrors));
+    }
+
+    [Fact]
+    public void A_file_with_neither_store_column_names_both()
+    {
+        var r = PosQuarterHour.ValidatePosQuarterHour(Week("35").Replace("Store_Region", "Branch"), Ours(501, Mapped));
+
+        Assert.Contains("StoreID (or Store_Region)", Assert.Single(r.FileErrors));
+    }
 }

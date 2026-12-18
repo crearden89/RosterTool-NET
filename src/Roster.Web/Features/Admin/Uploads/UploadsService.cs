@@ -17,7 +17,11 @@ public sealed record UploadBatchRow(
     IReadOnlyList<UploadRowError> Errors);
 
 /// <param name="ExpectedStores">Stores already trading (opening date on or before today): those expected in uploads.</param>
-public sealed record UploadsView(IReadOnlyList<UploadBatchRow> Batches, int ExpectedStores);
+public sealed record UploadsView(IReadOnlyList<UploadBatchRow> Batches, int ExpectedStores)
+{
+    /// <summary>New: the legacy regions the stores here are in (Store Attributes), to choose from for a POS file.</summary>
+    public IReadOnlyList<int> LegacyRegions { get; init; } = [];
+}
 
 /// <summary>What the upload API answered (the Uploader's UploadResult): a validation, a commit, or an error.</summary>
 public sealed record UploadOutcome
@@ -35,6 +39,9 @@ public sealed record UploadOutcome
 
     /// <summary>New: rows of a national export for stores (or people) not set up here, left out.</summary>
     public int Skipped { get; init; }
+
+    /// <summary>New: things to put right that did not stop the rest loading.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
 
     public string? Error { get; init; }
 
@@ -55,6 +62,7 @@ public sealed record UploadOutcome
             UpdatedRows = c.UpdatedRows,
             PosReports = c.PosReports,
             Skipped = c.Skipped,
+            Notes = c.Notes ?? [],
         },
         _ => new UploadOutcome
         {
@@ -64,6 +72,7 @@ public sealed record UploadOutcome
             FileErrors = v.FileErrors,
             DuplicatesCollapsed = v.DuplicatesCollapsed,
             Skipped = v.Skipped,
+            Notes = v.Notes ?? [],
         },
     };
 }
@@ -106,10 +115,12 @@ public interface IUploadsService
 
     /// <summary>
     /// POST /api/uploads/[type]: validate (mode "validate") or import (mode "commit") a
-    /// file. Super User only. Leave Liability carries the pay period it belongs to.
+    /// file. Super User only. Leave Liability carries the pay period it belongs to; a POS file
+    /// that names stores by Store_Region carries the legacy region chosen for it.
     /// </summary>
     Task<UploadOutcome> SendAsync(
-        string type, string mode, bool acceptPartial, string? periodEnd, string text, string filename, CancellationToken ct = default);
+        string type, string mode, bool acceptPartial, string? periodEnd, string text, string filename,
+        int? legacyRegion = null, CancellationToken ct = default);
 
     /// <summary>True when this upload type can be read from SPi (Roster:Spi is set for it).</summary>
     bool SpiAvailable(string type);
@@ -156,22 +167,31 @@ internal sealed class UploadsService(IServiceProvider services, TimeProvider clo
         // Stores expected to appear in uploads = those already trading (opening date on
         // or before today). Stores opening later aren't expected yet.
         var expected = await db.StoreAttributes.AsNoTracking().CountAsync(a => a.OpeningDate != null && a.OpeningDate <= today, ct);
+        var regions = await db.Stores.AsNoTracking()
+            .Where(s => s.LegacyRegionNumber != null)
+            .Select(s => s.LegacyRegionNumber!.Value)
+            .Distinct()
+            .ToListAsync(ct);
         return new UploadsView(
             batches.Select(b => new UploadBatchRow(b.Id, b.Type, b.Filename, b.UploadedAt, b.TotalRows, b.AcceptedRows, b.RejectedRows, b.ErrorReport)).ToList(),
-            expected);
+            expected)
+        {
+            LegacyRegions = [.. regions.Order()],
+        };
     }
 
     public async Task<UploadOutcome> SendAsync(
-        string type, string mode, bool acceptPartial, string? periodEnd, string text, string filename, CancellationToken ct = default)
+        string type, string mode, bool acceptPartial, string? periodEnd, string text, string filename,
+        int? legacyRegion = null, CancellationToken ct = default)
     {
         if (!scope.HasTier(Tier.SuperUser) || scope.User is not { } user) return UploadOutcome.Failed("Not authorised");
         if (!FeedTypes.Uploads.Contains(type)) return UploadOutcome.Failed($"Unknown upload type '{type}'");
         try
         {
+            var options = new UploadOptions(string.IsNullOrEmpty(periodEnd) ? null : periodEnd, legacyRegion);
             if (mode == "commit")
-                return UploadOutcome.From(await ingest.CommitUploadAsync(
-                    type, text, filename, user.Id, acceptPartial, new UploadOptions(string.IsNullOrEmpty(periodEnd) ? null : periodEnd), ct));
-            return UploadOutcome.From(await ingest.ValidateUploadAsync(type, text, ct));
+                return UploadOutcome.From(await ingest.CommitUploadAsync(type, text, filename, user.Id, acceptPartial, options, ct));
+            return UploadOutcome.From(await ingest.ValidateUploadAsync(type, text, options, ct));
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

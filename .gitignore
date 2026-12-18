@@ -18,3 +18,7 @@ appsettings.Local.json
 *.db
 *.db-wal
 *.db-shm
+
+# A logo kept on one computer for Branding:LogoUrl (README, "Your organisation's name and logo"):
+# the repository is public, so a company's name and logo stay out of it.
+src/Roster.Web/wwwroot/brand/local/

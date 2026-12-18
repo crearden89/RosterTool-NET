@@ -29,6 +29,23 @@
         </label>
     }
 
+    @if (NeedsRegion)
+    {
+        @* New: the POS export names stores by Store_Region, a legacy store number without its region. *@
+        <label class="mb-3 flex flex-wrap items-center gap-2 text-sm text-[var(--ui-ink)]">
+            <span class="font-semibold">Legacy region</span>
+            <input type="number" min="1" step="1" inputmode="numeric" list="pos-legacy-regions" placeholder="e.g. 501"
+                   value="@_region" @onchange="@(e => SetRegion(e.Value?.ToString()))" class="@($"{Ui.FieldClass} w-28")" />
+            <datalist id="pos-legacy-regions">
+                @foreach (var r in LegacyRegions)
+                {
+                    <option value="@r"></option>
+                }
+            </datalist>
+            <span class="text-xs text-[var(--ui-muted)]">The file's Store_Region is a store number without its region: choose the region the file is for.</span>
+        </label>
+    }
+
     @if (SpiReady)
     {
         <div class="mb-4 rounded-xl border border-[var(--ui-line)] px-4 py-3" role="group" aria-label="Read from SPi">
@@ -120,6 +137,16 @@
                 @($"{result.TotalRows} row(s) parsed · {result.ValidCount} valid · {result.Errors.Count} with errors")@(result.DuplicatesCollapsed is > 0 and var d ? $" · {d} exact {(d == 1 ? "copy" : "copies")} of another row (loaded once)" : "")@(result.Skipped > 0 ? $" · {result.Skipped} for stores not set up here (left out)" : "")
             </p>
 
+            @if (result.Notes.Count > 0)
+            {
+                <ul class="mt-2 list-disc rounded-xl bg-[var(--ui-amber-bg)] px-6 py-2 text-xs text-[var(--ui-amber-ink)]">
+                    @foreach (var n in result.Notes)
+                    {
+                        <li>@n</li>
+                    }
+                </ul>
+            }
+
             @if (HasFileErrors)
             {
                 <ul class="mt-2 list-disc rounded-xl bg-[var(--brand-red-tint)] px-6 py-2 text-sm text-[var(--ui-bad)]">
@@ -169,7 +196,7 @@
     {
         ["benchmark"] = "One row per store per day for the fortnight.",
         ["actuals"] = "One row per store per day, with Kronos hours and the six labour groups.",
-        ["pos_quarter_hour"] = "Hourly and Quarterly POS Statistics: four weeks of customers and items per 15 minutes, split manned vs self-checkout. The trade curve and the Load Running customer figure derive from it at read time - this file IS the curve's source.",
+        ["pos_quarter_hour"] = "Hourly and Quarterly POS Statistics: four weeks of customers and items per 15 minutes, split manned vs self-checkout. The trade curve and the Load Running customer figure derive from it at read time - this file IS the curve's source. Stores are matched by Store_Region (the legacy store number) in the legacy region chosen below.",
         ["leave_liability"] = "UKG Leave Liability export - balances as at a pay period. Network-wide: rows are matched to your stores by Location (the legacy number, e.g. 501043) and the rest are left out. Re-uploading a period supersedes it.",
         ["leave_requests"] = "UKG ESS Leave Request Detail (or the older Leave Request Dataview). It has no store column, so each booking goes to its team member's store: import UKG Contacts first. Each store in the file has its bookings replaced, so export the whole date range you want kept.",
         ["contacts"] = "UKG Contact Details export - creates or updates Team Members: name (kept in UKG's prefix format), position, fortnightly contract, notional hours and start date (Hire Date; a blank one keeps the start date already set). Rows are matched to your stores by Location (the legacy number, e.g. 501043), set under Store Attributes. SM/ASM year bands aren't in the export, so set those by hand after importing.",
@@ -178,7 +205,10 @@
     /// <summary>Called after an import, so the page's recent uploads refresh.</summary>
     [Parameter] public EventCallback Committed { get; set; }
 
-    private string _type = "benchmark", _periodEnd = "";
+    /// <summary>New: the legacy regions the stores here are in, offered for a POS file.</summary>
+    [Parameter] public IReadOnlyList<int> LegacyRegions { get; set; } = [];
+
+    private string _type = "benchmark", _periodEnd = "", _region = "";
     private IBrowserFile? _file;
     // Rows read from SPi, as the CSV a file of this type would carry (null: none read).
     private string? _spiText, _spiName, _spiNote;
@@ -195,6 +225,9 @@
     // Leave Liability carries no period of its own, so the pay period it belongs to must
     // be chosen before it can be filed.
     private bool NeedsPeriod => _type == "leave_liability";
+    // The POS export's Store_Region is a store number without its region.
+    private bool NeedsRegion => _type == "pos_quarter_hour";
+    private int? Region => int.TryParse(_region, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var r) && r > 0 ? r : null;
     private bool HasPeriod => !NeedsPeriod || System.Text.RegularExpressions.Regex.IsMatch(_periodEnd, @"^\d{4}-\d{2}-\d{2}$");
     private bool IsBenchmark => _type == "benchmark";
     private bool HasSource => _file is not null || _spiText is not null;
@@ -207,6 +240,20 @@
     private bool CanCommitPartial => _result is { Error: null } r && !HasFileErrors && HasRowErrors && r.ValidCount > 0 && HasPeriod;
 
     protected override void OnInitialized() => DefaultSpiDates();
+
+    // With the stores in one legacy region, that is the region a POS file is for.
+    protected override void OnParametersSet()
+    {
+        if (_region.Length == 0 && LegacyRegions.Count == 1) _region = LegacyRegions[0].ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    // Another region makes the check already done out of date.
+    private void SetRegion(string? value)
+    {
+        _region = (value ?? "").Trim();
+        _result = null;
+        _note = null;
+    }
 
     private void ChooseType(string t)
     {
@@ -338,7 +385,7 @@
                     text = await reader.ReadToEndAsync();
                 name = _file.Name;
             }
-            var data = await Service.SendAsync(_type, mode, acceptPartial, NeedsPeriod ? _periodEnd : null, text, name);
+            var data = await Service.SendAsync(_type, mode, acceptPartial, NeedsPeriod ? _periodEnd : null, text, name, NeedsRegion ? Region : null);
             _result = data;
             if (data.Committed)
             {
