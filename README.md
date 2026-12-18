@@ -142,6 +142,22 @@ not run directly on a Mac, so there Docker is the easier way. In a dev container
 runs on port 5066: to debug it there with F5, first stop it with
 `bash .devcontainer/start-app.sh --stop`.
 
+### Your organisation's name and logo
+
+The app shows a neutral name and mark ("Roster", an R) because this repository is public, and a
+company's name and logo stay out of it. To show yours on your own computer, put the logo file in
+`src/Roster.Web/wwwroot/brand/local/` (git ignores that folder), then set the name and logo in
+user secrets and restart the app:
+
+```powershell
+dotnet user-secrets set "Branding:AppName" "<your name for the app>" --project src/Roster.Web
+dotnet user-secrets set "Branding:LogoUrl" "brand/local/<logo file>" --project src/Roster.Web
+dotnet user-secrets set "Branding:IconUrl" "brand/local/<logo file>" --project src/Roster.Web
+```
+
+The logo shows 28 to 56 pixels high; a square PNG or SVG works best. On a server, set the same
+`Branding` settings in its configuration.
+
 ### Reading benchmark and actuals from SPi
 
 If you can query the SPi reporting database with your Windows login, the Uploads page can read

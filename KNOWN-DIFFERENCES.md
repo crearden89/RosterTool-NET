@@ -117,6 +117,11 @@ editions.
 - **Update from SPi.** One button reads both feeds and imports only what is new or changed: the
   benchmark fortnights from last to the one after planning (each whole, once SPi has all 14 days),
   and actuals from where each store's stopped to yesterday. *Numbers: no* (the same import).
+- **POS Quarter-Hour by Store_Region.** The current POS export names its stores by Store_Region,
+  a legacy store number with no region, instead of StoreID; the legacy region is chosen on the
+  Uploads page (or sent as `region` to the upload APIs). A store is matched by its legacy number
+  in that region; one known only by the number in its code is left out with a note to set its
+  legacy region. Files with a StoreID column load as before. *Numbers: no.*
 - **UKG's current exports.** Contact Details and Leave Liability now cover every store and name a
   row's store by Location (the legacy number with its region joined on, e.g. 501043) rather than a
   StoreID column; the ESS Leave Request Detail export renames its columns and has no store at all,

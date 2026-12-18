@@ -34,6 +34,10 @@ public record IngestValidation
     /// <summary>New: rows of a national export for stores not set up here, left out (not refused).</summary>
     [JsonPropertyOrder(12), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int Skipped { get; init; }
+
+    /// <summary>New: things to put right that do not stop the rest loading (null when none).</summary>
+    [JsonPropertyOrder(13), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Notes { get; init; }
 }
 
 /// <summary>What committing an upload did (mode=commit).</summary>
@@ -71,7 +75,11 @@ public sealed record PosDerivationReport(
 /// period it belongs to is chosen at upload time. <see cref="PeriodEnd"/> is the form's
 /// "YYYY-MM-DD" text, checked here exactly as the TypeScript checks it.
 /// </summary>
-public sealed record UploadOptions(string? PeriodEnd = null)
+/// <param name="LegacyRegion">
+/// New: the legacy region a file's stores are in, chosen at upload time for a file that names its
+/// stores by legacy store number alone (the POS export's Store_Region).
+/// </param>
+public sealed record UploadOptions(string? PeriodEnd = null, int? LegacyRegion = null)
 {
     public static UploadOptions ForPeriodEnd(DateOnly periodEnd) => new(periodEnd.ToIso());
 }
@@ -87,6 +95,9 @@ public interface IUploadIngest
 {
     /// <summary>Validate only - no writes (validateUpload).</summary>
     Task<IngestValidation> ValidateUploadAsync(string type, string text, CancellationToken ct = default);
+
+    /// <summary>Validate only, with the options a commit would have (the chosen legacy region).</summary>
+    Task<IngestValidation> ValidateUploadAsync(string type, string text, UploadOptions? options, CancellationToken ct = default);
 
     /// <summary>
     /// Commit the valid rows (commitUpload). When <paramref name="acceptPartial"/> is false and
@@ -145,23 +156,32 @@ public sealed partial class UploadIngest(
     };
 
     private static ValidationResult<IFeedRow> Erase<T>(ValidationResult<T> r) where T : class, IFeedRow =>
-        new(r.TotalRows, r.ValidRows.Cast<IFeedRow>().ToList(), r.Errors, r.FileErrors, r.DuplicatesCollapsed) { Skipped = r.Skipped };
+        new(r.TotalRows, r.ValidRows.Cast<IFeedRow>().ToList(), r.Errors, r.FileErrors, r.DuplicatesCollapsed)
+        {
+            Skipped = r.Skipped,
+            Notes = r.Notes,
+        };
 
-    // The stores an upload can name: their codes, and for UKG's national exports their legacy
-    // numbers (a Location such as 501043) and, for leave requests, the team members' UKG ids.
-    private async Task<FeedStores> StoresForAsync(string type, IReadOnlyDictionary<string, Guid> map, CancellationToken ct)
+    // The stores an upload can name: their codes, and for files that name stores by legacy
+    // number (UKG's Location such as 501043, the POS export's Store_Region with a chosen region)
+    // the stores' legacy numbers and, for leave requests, the team members' UKG ids.
+    private async Task<FeedStores> StoresForAsync(string type, IReadOnlyDictionary<string, Guid> map, UploadOptions? options, CancellationToken ct)
     {
         var codes = map.Keys.ToHashSet(StringComparer.Ordinal);
-        if (type is not (FeedTypes.LeaveLiability or FeedTypes.LeaveRequests or FeedTypes.Contacts)) return new FeedStores(codes);
+        if (type is not (FeedTypes.LeaveLiability or FeedTypes.LeaveRequests or FeedTypes.Contacts or FeedTypes.PosQuarterHour))
+            return new FeedStores(codes);
         var legacy = SpiStoreMap.Build(await store.StoreNumbersAsync(ct));
         var employees = type == FeedTypes.LeaveRequests ? await store.EmployeeStoresAsync(ct) : null;
-        return new FeedStores(codes, legacy, employees);
+        return new FeedStores(codes, legacy, employees) { Region = options?.LegacyRegion };
     }
 
-    public async Task<IngestValidation> ValidateUploadAsync(string type, string text, CancellationToken ct = default)
+    public Task<IngestValidation> ValidateUploadAsync(string type, string text, CancellationToken ct = default) =>
+        ValidateUploadAsync(type, text, null, ct);
+
+    public async Task<IngestValidation> ValidateUploadAsync(string type, string text, UploadOptions? options, CancellationToken ct = default)
     {
         var map = await store.StoreCodeMapAsync(ct);
-        var result = ValidateByType(type, text, await StoresForAsync(type, map, ct));
+        var result = ValidateByType(type, text, await StoresForAsync(type, map, options, ct));
         return new IngestValidation
         {
             Type = type,
@@ -171,6 +191,7 @@ public sealed partial class UploadIngest(
             FileErrors = result.FileErrors,
             DuplicatesCollapsed = result.DuplicatesCollapsed ?? 0,
             Skipped = result.Skipped,
+            Notes = result.Notes.Count > 0 ? result.Notes : null,
         };
     }
 
@@ -179,7 +200,7 @@ public sealed partial class UploadIngest(
         UploadOptions? options = null, CancellationToken ct = default)
     {
         var map = await store.StoreCodeMapAsync(ct);
-        var result = ValidateByType(type, text, await StoresForAsync(type, map, ct));
+        var result = ValidateByType(type, text, await StoresForAsync(type, map, options, ct));
         return await CommitAsync(type, result, map, filename, uploadedBy, acceptPartial, options ?? new UploadOptions(), ct);
     }
 
@@ -229,6 +250,7 @@ public sealed partial class UploadIngest(
             Errors = result.Errors,
             FileErrors = result.FileErrors,
             Skipped = result.Skipped,
+            Notes = result.Notes.Count > 0 ? result.Notes : null,
             Committed = false,
             AcceptedRows = 0,
             BatchId = null,

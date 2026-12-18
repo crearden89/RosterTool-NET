@@ -35,6 +35,9 @@ public sealed record ValidationResult<T>(
     /// up here. Left out, not refused, and not counted in <see cref="TotalRows"/>.
     /// </summary>
     public int Skipped { get; init; }
+
+    /// <summary>New: things to put right that do not stop the rest of the file loading.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
 }
 
 /// <summary>

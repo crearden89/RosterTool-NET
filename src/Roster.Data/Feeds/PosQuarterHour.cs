@@ -6,6 +6,9 @@
 //   StoreID , RegisterType1 , Period , DataGroup , Interval , value
 //   G999    , M             , 1/08/2026 , 2. Customer Count , 08:30 - 08:45 , 7
 //
+// New: the current export names the store by Store_Region instead of StoreID: a legacy store
+// number with no region, so the region is chosen when the file is uploaded.
+//
 // It carries FOUR weeks of real trade, where the file it replaces carried a
 // pre-computed weekly allocation curve. This module parses it into one record
 // per store/date/block with the MCO and SCO figures side by side;
@@ -24,6 +27,8 @@ namespace Roster.Data.Feeds;
 public static class PosQhColumns
 {
     public const string StoreCode = "StoreID";
+    /// <summary>New: the legacy store number, in the region chosen at upload (the file does not say).</summary>
+    public const string StoreRegion = "Store_Region";
     public const string RegisterType = "RegisterType1";
     public const string Period = "Period";
     public const string DataGroup = "DataGroup";
@@ -32,6 +37,9 @@ public static class PosQhColumns
 
     /// <summary><c>Object.values(POS_QH_COLUMNS)</c>, in order.</summary>
     public static readonly IReadOnlyList<string> All = [StoreCode, RegisterType, Period, DataGroup, Interval, Value];
+
+    /// <summary>The columns besides the store's (StoreID or Store_Region), which every file has.</summary>
+    public static readonly IReadOnlyList<string> Measures = [RegisterType, Period, DataGroup, Interval, Value];
 }
 
 /// <summary>
@@ -90,18 +98,41 @@ public static partial class PosQuarterHour
             new(row, storeCode, date, blockTime, McoCustomers, ScoCustomers, McoItems, ScoItems);
     }
 
-    public static ValidationResult<PosQuarterHourRow> ValidatePosQuarterHour(string text, IReadOnlySet<string> validStoreCodes)
+    public static ValidationResult<PosQuarterHourRow> ValidatePosQuarterHour(string text, IReadOnlySet<string> validStoreCodes) =>
+        ValidatePosQuarterHour(text, new FeedStores(validStoreCodes));
+
+    /// <summary>
+    /// The POS export. A row's store is its StoreID (G035) or, in the current export, its
+    /// Store_Region: a legacy store number in the legacy region chosen at upload
+    /// (<see cref="FeedStores.Region"/>), found through the stores' legacy numbers. Rows for stores
+    /// not set up here are left out (<see cref="ValidationResult{T}.Skipped"/>).
+    /// </summary>
+    public static ValidationResult<PosQuarterHourRow> ValidatePosQuarterHour(string text, FeedStores stores)
     {
         var (headers, rows) = ParseCsv(text);
         var errors = new List<RowError>();
         var fileErrors = new List<string>();
+        var validStoreCodes = stores.Codes;
 
-        var missing = MissingHeaders(headers, PosQhColumns.All);
+        var byStoreId = MissingHeaders(headers, [PosQhColumns.StoreCode]).Count == 0;
+        var byLegacy = !byStoreId && MissingHeaders(headers, [PosQhColumns.StoreRegion]).Count == 0;
+        var missing = MissingHeaders(headers, PosQhColumns.Measures);
+        if (!byStoreId && !byLegacy) missing.Insert(0, $"{PosQhColumns.StoreCode} (or {PosQhColumns.StoreRegion})");
         if (missing.Count > 0)
         {
             fileErrors.Add($"Missing required column(s): {string.Join(", ", missing)}");
             return new ValidationResult<PosQuarterHourRow>(rows.Count, [], errors, fileErrors);
         }
+        // Store_Region numbers are stores within a region the file does not name.
+        if (byLegacy && stores.Region is null && rows.Any(r => Js.Trim(Cell(r, PosQhColumns.StoreRegion) ?? "").Length is > 0 and < 4))
+        {
+            fileErrors.Add("This file names its stores by Store_Region, a legacy store number, without their region: choose the legacy region, then check it again.");
+            return new ValidationResult<PosQuarterHourRow>(rows.Count, [], errors, fileErrors);
+        }
+        var skipped = 0;
+        // Stores found only by the number in their code (no legacy region set): a file of one
+        // region cannot show it is theirs, so their rows wait until the region is set.
+        var byCodeOnly = new SortedDictionary<string, (int Number, int? Region)>(StringComparer.Ordinal);
 
         // Each line is one reading: a store, date, register type, measure and
         // quarter-hour. They are collected first so a reading listed twice can be
@@ -113,17 +144,45 @@ public static partial class PosQuarterHour
         {
             var raw = rows[i];
             var rowNo = i + 1;
-            var storeCode = StoreIds.FormatStoreId(Js.Trim(Cell(raw, PosQhColumns.StoreCode) ?? ""));
+            string storeCode;
+            string? storeProblem = null;
+            if (byStoreId)
+            {
+                storeCode = StoreIds.FormatStoreId(Js.Trim(Cell(raw, PosQhColumns.StoreCode) ?? ""));
+                if (storeCode.Length == 0) storeProblem = "Missing store ID";
+                else if (!validStoreCodes.Contains(storeCode)) storeProblem = $"Store ID '{storeCode}' not recognised";
+            }
+            else
+            {
+                var cell = Js.Trim(Cell(raw, PosQhColumns.StoreRegion) ?? "");
+                storeCode = "";
+                if (LegacyStoreNumbers.Legacy(cell) is not var (number, joined))
+                    storeProblem = cell.Length == 0 ? "Missing store number" : $"Store_Region '{cell}' is not a store number";
+                else
+                {
+                    var found = stores.Legacy.Find(joined ?? stores.Region, number);
+                    if (found is not { } hit)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    if (!hit.InRegion)
+                    {
+                        byCodeOnly[hit.Code] = (number, joined ?? stores.Region);
+                        skipped++;
+                        continue;
+                    }
+                    storeCode = hit.Code;
+                }
+            }
             var bad = false;
             void Flag(string field, string message)
             {
-                errors.Add(new RowError(rowNo, storeCode, field, message));
+                errors.Add(new RowError(rowNo, storeCode.Length > 0 ? storeCode : null, field, message));
                 bad = true;
             }
 
-            if (storeCode.Length == 0) Flag(PosQhColumns.StoreCode, "Missing store ID");
-            else if (!validStoreCodes.Contains(storeCode))
-                Flag(PosQhColumns.StoreCode, $"Store ID '{storeCode}' not recognised");
+            if (storeProblem is not null) Flag(byStoreId ? PosQhColumns.StoreCode : PosQhColumns.StoreRegion, storeProblem);
 
             var iso = ToIsoDate(Cell(raw, PosQhColumns.Period));
             if (iso is null) Flag(PosQhColumns.Period, $"Unparseable date '{Cell(raw, PosQhColumns.Period) ?? ""}'");
@@ -195,11 +254,23 @@ public static partial class PosQuarterHour
                     $"{store}: only {dows.Count} of the 7 weekdays appear in this file - every weekday needs at least one trading date to build its curve.");
         }
 
+        var notes = byCodeOnly.Select(kv =>
+            $"{kv.Key} is legacy store {kv.Value.Number} with no legacy region set, so this file cannot show that region {kv.Value.Region}'s " +
+            $"store {kv.Value.Number} is it: its rows were left out. If it is, set {kv.Key}'s legacy region under Store Attributes, then upload again.").ToList();
+        if (byKey.Count == 0 && errors.Count == 0 && skipped > 0 && fileErrors.Count == 0)
+            fileErrors.Add($"None of the file's {skipped} rows are for a store set up here" +
+                           (stores.Region is { } chosen ? $" in region {chosen}" : "") +
+                           ": check the region chosen, and the stores' legacy numbers under Store Attributes.");
+
         return new ValidationResult<PosQuarterHourRow>(
-            rows.Count,
+            rows.Count - skipped,
             byKey.Values.Select(b => b.ToRow()).ToList(),
             Duplicates.ByRow(errors),
             fileErrors,
-            dupes.Collapsed);
+            dupes.Collapsed)
+        {
+            Skipped = skipped,
+            Notes = notes,
+        };
     }
 }
