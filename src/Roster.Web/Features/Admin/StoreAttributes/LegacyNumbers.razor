@@ -1,0 +1,265 @@
+@* New: each store's legacy number, which SPi reports by. The stores here have AHEAD numbers,
+   mostly the same as the legacy ones: set the ones that differ, from a list or by hand.
+   A list checked but not applied, or numbers typed but not saved, count as unsaved changes. *@
+@using global::Roster.Data.Feeds
+@inject ILegacyNumbersService Service
+
+<LeaveGuard Id="legacy-numbers" Dirty="@(_edits.Count > 0 || _check is { Changes.Count: > 0 })" />
+<SettingsSection Id="legacy-numbers">
+    <Title>Legacy store numbers</Title>
+    <Purpose>SPi reports by legacy store numbers. A store whose legacy number is the number in its code needs nothing here.</Purpose>
+    <ChildContent>
+        <p class="mb-3 text-xs text-[var(--ui-muted)]">
+            From a list: save the spreadsheet as CSV with the columns @LegacyStoreNumbers.Columns.
+            Only the stores set up here change; lines for other stores are skipped.
+        </p>
+        <div class="mb-3 flex flex-wrap items-center gap-3">
+            <InputFile @key="_inputVersion" accept=".csv,text/csv" aria-label="Legacy numbers list" OnChange="OnListChosen"
+                       class="@Ui.Cx("text-sm text-[var(--ui-ink)] file:mr-3 file:cursor-pointer file:rounded-xl file:border file:border-[var(--ui-control)] file:bg-white file:px-4 file:py-2 file:text-sm file:font-semibold file:text-[var(--ui-ink)] hover:file:bg-[var(--ui-lavender)]", Ui.FocusRing)" />
+            <button type="button" @onclick="CheckListAsync" disabled="@(_list is null || _busy)" class="@Ui.ButtonClass(ButtonKind.Primary)">Check list</button>
+            @if (_check is { Error: null, Changes.Count: > 0 } ready)
+            {
+                <button type="button" @onclick="ApplyListAsync" disabled="@_busy" class="@Ui.ButtonClass(ButtonKind.Accent)">@($"Apply {ready.Changes.Count} change(s)")</button>
+            }
+        </div>
+
+        @if (_check is { Error: { } listError })
+        {
+            <p role="alert" class="mb-3 rounded-xl bg-[var(--brand-red-tint)] px-3 py-2 text-sm text-[var(--ui-bad)]">@listError</p>
+        }
+        else if (_check is { } check)
+        {
+            <p class="mb-2 text-sm text-[var(--ui-ink)]">
+                @($"{check.Changes.Count} store(s) to change · {check.Unchanged} already right · {check.NotHere} line(s) for stores not set up here, skipped")
+            </p>
+            @if (check.Changes.Count > 0)
+            {
+                <div class="mb-3 max-h-60 overflow-y-auto rounded-xl border border-[var(--ui-line)]">
+                    <table class="@Ui.Table.Element">
+                        <thead class="@($"{Ui.Table.Head} sticky top-0")">
+                            <tr>
+                                <th class="@Ui.Table.Th">Store</th>
+                                <th class="@Ui.Table.Th">Now</th>
+                                <th class="@Ui.Table.Th">After</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var c in check.Changes)
+                            {
+                                <tr @key="c.Store.StoreId" class="@Ui.Table.Row">
+                                    <td class="px-3 py-1.5">@c.Store.Code <span class="text-[var(--ui-muted)]">@c.Store.Name</span></td>
+                                    <td class="px-3 py-1.5">@Describe(c.Store.Code, c.Store.LegacyStoreNumber, c.Store.LegacyRegionNumber)</td>
+                                    <td class="px-3 py-1.5 font-semibold">@Describe(c.Store.Code, c.ToStore, c.ToRegion)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            @if (check.Problems.Count > 0)
+            {
+                <ul class="mb-3 list-disc rounded-xl bg-[var(--brand-red-tint)] px-6 py-2 text-sm text-[var(--ui-bad)]">
+                    @foreach (var p in check.Problems)
+                    {
+                        <li>@p</li>
+                    }
+                </ul>
+            }
+        }
+
+        @if (_note is not null)
+        {
+            <p role="status" class="mb-3 rounded-xl bg-green-50 px-3 py-2 text-sm text-green-800">@_note</p>
+        }
+        @if (_error is not null)
+        {
+            <p role="alert" class="mb-3 rounded-xl bg-[var(--brand-red-tint)] px-3 py-2 text-sm text-[var(--ui-bad)]">@_error</p>
+        }
+
+        @if (_view.Problems.Count > 0)
+        {
+            <ul class="mb-3 list-disc rounded-xl bg-[var(--ui-amber-bg)] px-6 py-2 text-xs text-[var(--ui-amber-ink)]">
+                @foreach (var p in _view.Problems)
+                {
+                    <li>@p</li>
+                }
+            </ul>
+        }
+
+        <p class="mb-2 text-xs text-[var(--ui-muted)]">
+            By hand: a blank legacy store is the number in the store's code (shown faintly). Give a region only where
+            another region uses the same legacy number.
+        </p>
+        <div class="max-h-72 overflow-y-auto rounded-xl border border-[var(--ui-line)]">
+            <table class="@Ui.Table.Element">
+                <thead class="@($"{Ui.Table.Head} sticky top-0")">
+                    <tr>
+                        <th class="@Ui.Table.Th">Store</th>
+                        <th class="@Ui.Table.Th">Legacy store</th>
+                        <th class="@Ui.Table.Th">Legacy region</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_view.Stores.Count == 0)
+                    {
+                        <tr><td colspan="3" class="@Ui.Table.Empty">No stores yet.</td></tr>
+                    }
+                    @foreach (var s in _view.Stores)
+                    {
+                        var shown = Shown(s);
+                        <tr @key="s.StoreId" class="@Ui.Table.Row">
+                            <td class="px-3 py-1.5">@s.Code <span class="text-[var(--ui-muted)]">@s.Name</span></td>
+                            <td class="px-3 py-1">
+                                <input type="number" min="1" step="1" inputmode="numeric" aria-label="@($"{s.Code} legacy store number")"
+                                       placeholder="@(s.CodeNumber?.ToString() ?? "set one")" value="@shown.Store"
+                                       @onchange="@(e => Edit(s, e.Value?.ToString(), null))" class="@($"{Ui.FieldClass} w-28")" />
+                            </td>
+                            <td class="px-3 py-1">
+                                <input type="number" min="1" step="1" inputmode="numeric" aria-label="@($"{s.Code} legacy region number")"
+                                       placeholder="any" value="@shown.Region"
+                                       @onchange="@(e => Edit(s, null, e.Value?.ToString()))" class="@($"{Ui.FieldClass} w-24")" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-3">
+            <button type="button" @onclick="SaveEditsAsync" disabled="@(_edits.Count == 0 || _busy)" class="@Ui.ButtonClass(ButtonKind.Primary)">Save legacy numbers</button>
+            @if (_edits.Count > 0)
+            {
+                <span class="text-xs text-[var(--ui-muted)]">@($"{_edits.Count} store(s) changed, not saved yet")</span>
+            }
+        </div>
+    </ChildContent>
+</SettingsSection>
+
+@code {
+    private LegacyNumbersView _view = new([], []);
+    // What has been typed, by store, as the inputs hold it (blank = the number in the code / any region).
+    private readonly Dictionary<Guid, (string Store, string Region)> _edits = [];
+    private string? _list;
+    private LegacyListCheck? _check;
+    private string? _note, _error;
+    private bool _busy;
+    private int _inputVersion;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync() =>
+        _view = await AdminLoad.OrAsync(() => Service.LoadAsync(), new LegacyNumbersView([], []));
+
+    private static string Describe(string code, int? store, int? region)
+    {
+        var number = store ?? SpiQuery.StoreNumberOf(code);
+        var text = number is null ? "not set" : $"legacy {number}";
+        if (store is null && number is not null) text += " (as its code)";
+        return region is null ? text : $"{text}, region {region}";
+    }
+
+    private (string Store, string Region) Shown(LegacyNumberRow s) =>
+        _edits.TryGetValue(s.StoreId, out var typed) ? typed : (s.LegacyStoreNumber?.ToString() ?? "", s.LegacyRegionNumber?.ToString() ?? "");
+
+    private void Edit(LegacyNumberRow s, string? store, string? region)
+    {
+        var now = Shown(s);
+        var next = (Store: (store ?? now.Store).Trim(), Region: (region ?? now.Region).Trim());
+        var saved = (s.LegacyStoreNumber?.ToString() ?? "", s.LegacyRegionNumber?.ToString() ?? "");
+        if (next == saved) _edits.Remove(s.StoreId);
+        else _edits[s.StoreId] = next;
+        _note = _error = null;
+    }
+
+    private async Task OnListChosen(InputFileChangeEventArgs e)
+    {
+        _check = null;
+        _note = _error = null;
+        _list = null;
+        if (e.FileCount == 0) return;
+        try
+        {
+            await using var stream = e.File.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024);
+            using var reader = new StreamReader(stream);
+            _list = await reader.ReadToEndAsync();
+        }
+        catch (IOException)
+        {
+            _error = "The list could not be read - choose it again.";
+        }
+    }
+
+    private async Task CheckListAsync()
+    {
+        if (_list is null) return;
+        _busy = true;
+        _note = _error = null;
+        try
+        {
+            _check = await Service.CheckListAsync(_list);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ApplyListAsync()
+    {
+        if (_check is not { Error: null } check) return;
+        await SaveAsync(check.ToSave, $"Applied the list: {check.Changes.Count} store(s) changed.");
+        if (_error is null)
+        {
+            _check = null;
+            _list = null;
+            _inputVersion++;
+        }
+    }
+
+    private async Task SaveEditsAsync()
+    {
+        var changes = new List<LegacyNumberSet>();
+        foreach (var (id, typed) in _edits)
+        {
+            var code = _view.Stores.First(s => s.StoreId == id).Code;
+            if (!Number(typed.Store, out var store) || !Number(typed.Region, out var region))
+            {
+                _error = $"{code}: legacy numbers are whole numbers above 0 (or blank).";
+                return;
+            }
+            changes.Add(new LegacyNumberSet(id, store, region));
+        }
+        await SaveAsync(changes, $"Saved {changes.Count} store(s).");
+        if (_error is null) _edits.Clear();
+    }
+
+    private async Task SaveAsync(IReadOnlyList<LegacyNumberSet> changes, string done)
+    {
+        _busy = true;
+        _note = _error = null;
+        try
+        {
+            var result = await Service.SaveAsync(changes);
+            if (!result.Ok)
+            {
+                _error = result.Error ?? "Could not save the legacy numbers.";
+                return;
+            }
+            _note = done;
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Blank is null; anything else must be a whole number above 0.
+    private static bool Number(string text, out int? value)
+    {
+        value = null;
+        if (text.Length == 0) return true;
+        if (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) || n <= 0) return false;
+        value = n;
+        return true;
+    }
+}

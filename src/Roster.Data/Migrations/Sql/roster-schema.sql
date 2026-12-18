@@ -1366,3 +1366,14 @@ VALUES (N'20261125210404_ReferenceData', N'10.0.15');
 COMMIT;
 GO
 
+BEGIN TRANSACTION;
+ALTER TABLE [stores] ADD [legacy_region_number] int NULL;
+
+ALTER TABLE [stores] ADD [legacy_store_number] int NULL;
+
+INSERT INTO [__ef_migrations_history] ([MigrationId], [ProductVersion])
+VALUES (N'20261218015752_StoreLegacyNumbers', N'10.0.15');
+
+COMMIT;
+GO
+

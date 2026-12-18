@@ -8,6 +8,16 @@
         <Subtitle>The benchmark, actuals, leave, contact and POS files the planner reads · applies to every store</Subtitle>
     </SettingsHeader>
     <SettingsBody Sections="Sections">
+        @if (Service.SpiUpdateAvailable)
+        {
+            <SettingsSection Id="spi">
+                <Title>Update from SPi</Title>
+                <Purpose>Reads the benchmark and actuals from SPi and imports whatever is new or changed. Nothing is written to SPi.</Purpose>
+                <ChildContent>
+                    <SpiUpdatePanel Updated="ReloadAsync" />
+                </ChildContent>
+            </SettingsSection>
+        }
         <SettingsSection Id="upload">
             <Title>Upload a file</Title>
             <Purpose>Check a file first, then import it. Nothing is written until you import.</Purpose>
@@ -108,7 +118,11 @@
 </div>
 
 @code {
-    private static readonly IReadOnlyList<SettingsSectionRef> Sections =
+    private IReadOnlyList<SettingsSectionRef> Sections => Service.SpiUpdateAvailable
+        ? [new("spi", "Update from SPi"), .. FileSections]
+        : FileSections;
+
+    private static readonly IReadOnlyList<SettingsSectionRef> FileSections =
     [
         new("upload", "Upload a file"),
         new("recent", "Recent uploads"),

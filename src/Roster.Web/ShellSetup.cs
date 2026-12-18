@@ -59,10 +59,12 @@ public static class ShellSetup
         {
             using var scope = app.Services.CreateScope();
             using var db = scope.ServiceProvider.GetRequiredService<IRosterDbContextFactory>().CreateSystem("making the local SQLite database");
-            var created = SqliteDatabase.EnsureReadyAsync(db).GetAwaiter().GetResult();
+            var ready = SqliteDatabase.PrepareAsync(db).GetAwaiter().GetResult();
             app.Logger.LogWarning(
                 "Database: the SQLite file {Path} ({State}). SQLite is for trying the app on one computer; SQL Server is the database it is built for.",
-                data.ResolvedSqlitePath(), created ? "made now" : "already there");
+                data.ResolvedSqlitePath(), ready.Created ? "made now" : "already there");
+            if (ready.Added.Count > 0)
+                app.Logger.LogWarning("Database: added to the SQLite file for this version: {Added}.", string.Join(", ", ready.Added));
         }
 
         if (!app.Environment.IsDevelopment())

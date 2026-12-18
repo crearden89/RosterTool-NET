@@ -14,6 +14,7 @@
             {
                 <AttributeSheet @key="@(_view.SelectedId?.ToString() ?? "none")" View="_view" Reload="ReloadAsync" />
                 <StoreAdmin Regions="_view.Regions" DirectorGroups="_view.DirectorGroups" Reload="ReloadAsync" />
+                <LegacyNumbers @key="_view.Stores.Count" />
             }
         </ChildContent>
     </SettingsBody>
@@ -26,6 +27,7 @@
         new("checkout", "Checkout / SCO model"),
         new("trading-hours", "Trading hours"),
         new("add-stores", "Add stores"),
+        new("legacy-numbers", "Legacy store numbers"),
     ];
 
     [SupplyParameterFromQuery(Name = "store")] public string? Store { get; set; }

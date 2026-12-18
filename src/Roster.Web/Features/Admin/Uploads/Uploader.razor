@@ -72,13 +72,22 @@
             {
                 <p role="status" class="mt-2 text-xs text-[var(--ui-muted)]">@_spiNote</p>
             }
-            @if (_spiRepeats > 0)
+            @if (_spiShared.Count > 0 || _spiRepeats > 0 || _spiProblems.Count > 0)
             {
-                <p class="mt-2 rounded-xl bg-[var(--ui-amber-bg)] px-3 py-2 text-xs text-[var(--ui-amber-ink)]">
-                    @_spiRepeats store-day(s) came back more than once, so their rows can't be imported. That usually means
-                    another region uses the same store number: set <code>Roster:Spi:Regions</code> to your region number(s)
-                    (see the README), restart, and read again.
-                </p>
+                <ul class="mt-2 list-disc rounded-xl bg-[var(--ui-amber-bg)] px-6 py-2 text-xs text-[var(--ui-amber-ink)]">
+                    @foreach (var s in _spiShared)
+                    {
+                        <li>@($"{s.Code}: legacy store {s.LegacyStoreNumber} came back from regions {string.Join(" and ", s.Regions)}, so its rows can't be imported. Set its legacy region under Store Attributes, then read again.")</li>
+                    }
+                    @if (_spiShared.Count == 0 && _spiRepeats > 0)
+                    {
+                        <li>@($"{_spiRepeats} store-day(s) came back more than once, so their rows can't be imported. If another region uses the same legacy number, set the store's legacy region under Store Attributes.")</li>
+                    }
+                    @foreach (var p in _spiProblems)
+                    {
+                        <li>@p</li>
+                    }
+                </ul>
             }
         </div>
         <p class="mb-2 text-xs font-semibold text-[var(--ui-muted)]">Or upload a file</p>
@@ -174,6 +183,8 @@
     // Rows read from SPi, as the CSV a file of this type would carry (null: none read).
     private string? _spiText, _spiName, _spiNote;
     private int _spiRepeats;
+    private IReadOnlyList<SpiSharedStore> _spiShared = [];
+    private IReadOnlyList<string> _spiProblems = [];
     private string _spiFrom = "", _spiTo = "";
     private bool _reading;
     private UploadOutcome? _result;
@@ -258,6 +269,8 @@
         _spiName = null;
         _spiNote = null;
         _spiRepeats = 0;
+        _spiShared = [];
+        _spiProblems = [];
     }
 
     private (DateOnly From, DateOnly To)? SpiDates()
@@ -280,6 +293,7 @@
         try
         {
             var read = await Service.ReadFromSpiAsync(_type, from, to);
+            _spiProblems = read.Problems;
             if (read.Error is { } error)
             {
                 _result = UploadOutcome.Failed(error);
@@ -294,6 +308,7 @@
             _spiText = read.Csv;
             _spiName = read.FileName;
             _spiRepeats = read.RepeatedDays;
+            _spiShared = read.SharedStores;
             _spiNote = $"Read {read.Rows} row(s) for {read.Stores} store(s) from {span}.";
         }
         finally

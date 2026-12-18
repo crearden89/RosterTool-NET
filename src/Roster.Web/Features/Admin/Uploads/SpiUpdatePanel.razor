@@ -1,0 +1,105 @@
+@* New: "Update from SPi" - both feeds in one press, importing only what is new or changed
+   (Roster.Data.Feeds.SpiUpdater). The import is the same one a file goes through. *@
+@using global::Roster.Data.Feeds
+@inject IUploadsService Service
+
+<div>
+    <div class="flex flex-wrap items-center gap-3">
+        <button type="button" @onclick="UpdateAsync" disabled="@_busy" class="@Ui.ButtonClass(ButtonKind.Primary)">@(_busy ? "Updating…" : "Update from SPi")</button>
+        <span class="text-xs text-[var(--ui-muted)]">
+            Benchmark: last fortnight to the one after planning. Actuals: up to yesterday, from where they stopped.
+        </span>
+    </div>
+
+    @if (_view?.Error is { } error)
+    {
+        <p role="alert" class="mt-3 rounded-xl bg-[var(--brand-red-tint)] px-3 py-2 text-sm text-[var(--ui-bad)]">@error</p>
+    }
+
+    @if (_view is { Error: null } view)
+    {
+        <div class="mt-3 overflow-x-auto rounded-xl border border-[var(--ui-line)]">
+            <table class="@Ui.Table.Element" aria-label="What the update did">
+                <thead class="@Ui.Table.Head">
+                    <tr>
+                        <th class="@Ui.Table.Th">Feed</th>
+                        <th class="@Ui.Table.Th">Days</th>
+                        <th class="@Ui.Table.Th">Result</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (view.Steps.Count == 0)
+                    {
+                        <tr><td colspan="3" class="@Ui.Table.Empty">Nothing was read.</td></tr>
+                    }
+                    @foreach (var step in view.Steps)
+                    {
+                        <tr @key="(step.Type, step.From)" class="@Ui.Table.Row">
+                            <td class="px-3 py-1.5 font-semibold">@(UploadTypes.Labels.TryGetValue(step.Type, out var label) ? label : step.Type)</td>
+                            <td class="px-3 py-1.5 whitespace-nowrap tabular-nums">@Dates.AuRange(step.From, step.To)</td>
+                            <td class="@($"px-3 py-1.5 {Tone(step.Outcome)}")">
+                                @step.Message
+                                @if (step.Refused.Count > 0)
+                                {
+                                    <details class="mt-1 font-normal text-[var(--ui-ink)]">
+                                        <summary class="cursor-pointer text-xs text-[var(--ui-muted)]">Why</summary>
+                                        <ul class="mt-1 max-h-60 list-disc overflow-y-auto pl-5 text-xs text-[var(--ui-bad)]">
+                                            @foreach (var e in step.Refused.Take(50))
+                                            {
+                                                <li>@($"{e.StoreCode ?? "-"}: {e.Message}")</li>
+                                            }
+                                            @if (step.Refused.Count > 50)
+                                            {
+                                                <li>@($"… and {step.Refused.Count - 50} more")</li>
+                                            }
+                                        </ul>
+                                    </details>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (view.Notes.Count > 0)
+        {
+            <ul class="mt-3 list-disc rounded-xl bg-[var(--ui-amber-bg)] px-6 py-2 text-xs text-[var(--ui-amber-ink)]">
+                @foreach (var note in view.Notes)
+                {
+                    <li>@note</li>
+                }
+            </ul>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>Called after an update imported something, so the page's recent uploads refresh.</summary>
+    [Parameter] public EventCallback Updated { get; set; }
+
+    private SpiUpdateView? _view;
+    private bool _busy;
+
+    private async Task UpdateAsync()
+    {
+        _busy = true;
+        _view = null;
+        try
+        {
+            _view = await Service.UpdateFromSpiAsync();
+            if (_view.Steps.Any(s => s.Outcome == SpiUpdateOutcome.Imported)) await Updated.InvokeAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string Tone(SpiUpdateOutcome outcome) => outcome switch
+    {
+        SpiUpdateOutcome.Imported => "font-semibold text-[var(--ui-good)]",
+        SpiUpdateOutcome.Failed => "text-[var(--ui-bad)]",
+        SpiUpdateOutcome.UpToDate => "text-[var(--ui-ink)]",
+        _ => "text-[var(--ui-muted)]",
+    };
+}

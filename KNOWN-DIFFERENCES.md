@@ -114,6 +114,13 @@ editions.
   feeds straight from the SPi views (read-only) instead of a CSV. The rows are written out as the
   file's CSV and go through the same checks and import, so the figures are the ones a file with the
   same rows gives. The TypeScript app took files only. *Numbers: no.*
+- **Update from SPi.** One button reads both feeds and imports only what is new or changed: the
+  benchmark fortnights from last to the one after planning (each whole, once SPi has all 14 days),
+  and actuals from where each store's stopped to yesterday. *Numbers: no* (the same import).
+- **Legacy store numbers.** A store can carry the legacy store number (and region) SPi reports it
+  by, where that is not the number in its code; Store Attributes sets them from a list or by hand.
+  New columns `stores.legacy_store_number` and `stores.legacy_region_number` (migration
+  StoreLegacyNumbers). *Numbers: no.*
 - **Copy link / Copy token** use the address the page is open on. *Numbers: no.*
 
 ### Floor Display and Load Planner

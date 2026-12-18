@@ -157,19 +157,35 @@ dotnet user-secrets set "Roster:Spi:ActualsView" "<schema>.<actuals view>" --pro
 ```
 
 The server and database are the ones you connect to in SSMS. If reading fails with a certificate
-error, add `;TrustServerCertificate=True` to the connection string. Restart the app: the
-Benchmark and Actuals tabs on Uploads then show **Read it from SPi**.
+error, add `;TrustServerCertificate=True` to the connection string. Restart the app: Uploads then
+has **Update from SPi**, and the Benchmark and Actuals tabs a **Read it from SPi** box.
 
-- **Benchmark** reads one fortnight, as a benchmark file carries; the planning fortnight is
-  chosen first. **Actuals** reads any dates up to a year (by default the last fortnight up to
-  yesterday). Reading days again replaces them, as uploading a file again does.
-- **Stores are matched by number**: the app's store G035 is store 35 in the views, and only the
-  stores set up under Store Attributes are read.
-- **One region.** If another region uses the same store numbers, those rows come back twice and
-  are refused. Set your region number (or several, `"3,7"`):
-  `dotnet user-secrets set "Roster:Spi:Regions" "<region number>" --project src/Roster.Web`.
+**Update from SPi** is the everyday button. One press reads both feeds and imports only what is
+new or changed since last time, then lists what it did:
+
+- **Benchmark**: last fortnight, this one, the planning one and the one after. A fortnight goes in
+  whole once SPi has all 14 days of it (until then it says so); after that, only when one of its
+  days changes in SPi.
+- **Actuals**: from where each store's actuals stopped (at least the last fortnight, to pick up
+  corrections) to yesterday. Only new and changed days go in.
+
+**Read it from SPi** reads a fortnight of benchmark, or actuals for any dates up to a year, and
+shows the checks before anything is imported: use it for older history.
+
+**Store numbers.** SPi reports by legacy store numbers; the stores here may have AHEAD numbers
+instead. A store whose legacy number is the number in its code (G035 is legacy 35) needs nothing.
+For the ones that differ, use Store Attributes, **Legacy store numbers**: upload a list (a
+spreadsheet saved as CSV, with columns `StoreID`, `LegacyStoreNo` and optionally `LegacyRegionNo`),
+check what it would change, and apply it; or type a store's number in. Where another region has a
+store with the same legacy number, also give the store's legacy region. An update names the
+stores SPi had no rows for, and any whose number came back from two regions.
+
+- If every store you read is in one region, `Roster:Spi:Regions` (e.g. `"3"`, or `"3,7"`) limits
+  every read to it instead.
 - `Roster:Spi:CommandTimeoutSeconds` (default 120) is how long one read may take.
 - The columns each view must have are listed in `src/Roster.Data/Feeds/Spi.cs` (`SpiLayouts`).
+- A SQLite file made by an earlier version is brought up to date when the app starts (the log
+  says what was added); nothing in it is changed or removed.
 
 ## 1. Run it locally
 
