@@ -123,6 +123,15 @@
     @if (_note is not null)
     {
         <p role="status" class="mt-3 rounded-xl bg-green-50 px-3 py-2 text-sm text-green-800">@_note</p>
+        @if (_result?.PosReports is { Count: > 0 } reports && PosImportSummary.Warnings(reports) is { Count: > 0 } warnings)
+        {
+            <ul class="mt-2 list-disc rounded-xl bg-[var(--ui-amber-bg)] px-6 py-2 text-xs text-[var(--ui-amber-ink)]">
+                @foreach (var w in warnings)
+                {
+                    <li>@w</li>
+                }
+            </ul>
+        }
     }
 
     @if (_result?.Error is { } error)
@@ -419,7 +428,8 @@
 
     // Say so when duplicates were folded together: the row count will not match the file's
     // line count, and an unexplained gap looks like data loss. The POS file BUILDS the trade
-    // curve rather than carrying it, so say what each store's curve was actually built from.
+    // curve rather than carrying it, so say what the curves were built from, in a line
+    // (PosImportSummary); a weekday with no data shows as a warning under the note.
     private static string CommitNote(string type, UploadOutcome data)
     {
         var dupes = data.DuplicatesCollapsed ?? 0;
@@ -433,15 +443,7 @@
                 ? $" {dupes} duplicate booking(s) were listed more than once in the file and loaded once each."
                 : $" {dupes} row(s) were exact copies of another row and loaded once.";
         if (data.PosReports is { Count: > 0 } reports)
-            note += " " + string.Join(" ", reports.Select(p =>
-            {
-                var bits = new List<string> { $"{p.DatesUsed} trading day(s)" };
-                if (p.ExcludedPublicHoliday > 0) bits.Add($"{p.ExcludedPublicHoliday} public holiday(s) excluded");
-                if (p.ExcludedNoTrade > 0) bits.Add($"{p.ExcludedNoTrade} no-trade day(s) excluded");
-                if (p.WeekdaysWithoutData.Count > 0)
-                    bits.Add($"NO DATA for {string.Join(", ", p.WeekdaysWithoutData.Select(d => Period.DayLabels[d]))} - those days keep their previous curve");
-                return $"{p.StoreCode} ({(p.HasSco ? "SCO" : "manned-only")} weighting): {string.Join(", ", bits)}.";
-            }));
+            note += " " + PosImportSummary.Summary(reports);
         return note;
     }
 }
