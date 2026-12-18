@@ -3322,6 +3322,14 @@ namespace Roster.Data.Migrations
                         .HasColumnName("kiosk_token")
                         .HasDefaultValueSql("LOWER(CONVERT(varchar(32), HASHBYTES('MD5', CONVERT(varchar(36), NEWID())), 2))");
 
+                    b.Property<int?>("LegacyRegionNumber")
+                        .HasColumnType("int")
+                        .HasColumnName("legacy_region_number");
+
+                    b.Property<int?>("LegacyStoreNumber")
+                        .HasColumnType("int")
+                        .HasColumnName("legacy_store_number");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)

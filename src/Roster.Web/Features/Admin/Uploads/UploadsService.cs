@@ -76,9 +76,21 @@ public sealed record SpiRead
     /// <summary>Store-days that came back more than once (usually a store number two regions share).</summary>
     public int RepeatedDays { get; init; }
 
+    /// <summary>Stores whose legacy number came back from more than one region.</summary>
+    public IReadOnlyList<SpiSharedStore> SharedStores { get; init; } = [];
+
+    /// <summary>Stores that cannot be read (a legacy number clash, or no number), and why.</summary>
+    public IReadOnlyList<string> Problems { get; init; } = [];
+
     public string? Error { get; init; }
 
     public static SpiRead Failed(string error) => new() { Error = error };
+}
+
+/// <summary>What "Update from SPi" did, part by part, or why it could not run.</summary>
+public sealed record SpiUpdateView(IReadOnlyList<SpiUpdateStep> Steps, IReadOnlyList<string> Notes, string? Error = null)
+{
+    public static SpiUpdateView Failed(string error) => new([], [], error);
 }
 
 public interface IUploadsService
@@ -102,6 +114,15 @@ public interface IUploadsService
     /// the rows come back as CSV for <see cref="SendAsync"/> to check and import. Super User only.
     /// </summary>
     Task<SpiRead> ReadFromSpiAsync(string type, DateOnly from, DateOnly to, CancellationToken ct = default);
+
+    /// <summary>True when "Update from SPi" can run (SPi is set up for Benchmark, Actuals or both).</summary>
+    bool SpiUpdateAvailable { get; }
+
+    /// <summary>
+    /// Brings Benchmark and Actuals up to date with SPi in one go, importing only what is new or
+    /// changed (see <see cref="ISpiUpdater"/>). Super User only.
+    /// </summary>
+    Task<SpiUpdateView> UpdateFromSpiAsync(CancellationToken ct = default);
 }
 
 internal sealed class UploadsService(IServiceProvider services, TimeProvider clock) : IUploadsService
@@ -111,8 +132,8 @@ internal sealed class UploadsService(IServiceProvider services, TimeProvider clo
     private IRosterDbContextFactory contexts => services.GetRequiredService<IRosterDbContextFactory>();
     private IStoreScope scope => services.GetRequiredService<IStoreScope>();
     private IUploadIngest ingest => services.GetRequiredService<IUploadIngest>();
-    private IFeedStore feeds => services.GetRequiredService<IFeedStore>();
     private ISpiReader? spi => services.GetService<ISpiReader>();
+    private ISpiUpdater? updater => services.GetService<ISpiUpdater>();
 
     /// <summary>The most days one read from SPi may cover (a year, plus a leap day).</summary>
     public const int MaxSpiDays = 366;
@@ -166,15 +187,14 @@ internal sealed class UploadsService(IServiceProvider services, TimeProvider clo
             return SpiRead.Failed("A benchmark covers one fortnight: read 14 days, as a benchmark file carries.");
         try
         {
-            var codes = await feeds.StoreCodeMapAsync(ct);
-            var numbers = SpiQuery.StoreNumbers(codes.Keys);
-            if (numbers.Count == 0)
-                return SpiRead.Failed(
-                    "There are no stores to read: add your stores under Store Attributes first. A store's code (e.g. G035) gives the store number SPi uses (35).");
-            var extract = await reader.ReadAsync(type, from, to, numbers, ct);
+            var map = await StoreMapAsync(ct);
+            if (map.StoreNumbers.Count == 0)
+                return SpiRead.Failed("There are no stores to read: add your stores under Store Attributes first.") with { Problems = map.Problems };
+            var extract = await reader.ReadAsync(type, from, to, map, ct);
             return new SpiRead
             {
-                Csv = extract.Csv, FileName = extract.FileName, Rows = extract.Rows, Stores = numbers.Count, RepeatedDays = extract.RepeatedDays,
+                Csv = extract.Csv, FileName = extract.FileName, Rows = extract.Rows, Stores = map.Stores.Count,
+                RepeatedDays = extract.RepeatedDays, SharedStores = extract.SharedStores, Problems = map.Problems,
             };
         }
         catch (SpiException e)
@@ -184,6 +204,33 @@ internal sealed class UploadsService(IServiceProvider services, TimeProvider clo
         catch (Exception e) when (e is not OperationCanceledException)
         {
             return SpiRead.Failed($"Could not read from SPi: {e.Message}");
+        }
+    }
+
+    // Each store as SPi knows it: its legacy number, which is the one in its code unless set.
+    private async Task<SpiStoreMap> StoreMapAsync(CancellationToken ct)
+    {
+        await using var db = contexts.Create();
+        var stores = await db.Stores.AsNoTracking()
+            .Select(s => new { s.Code, s.LegacyStoreNumber, s.LegacyRegionNumber })
+            .ToListAsync(ct);
+        return SpiStoreMap.Build(stores.Select(s => new SpiStore(s.Code, s.LegacyStoreNumber, s.LegacyRegionNumber)));
+    }
+
+    public bool SpiUpdateAvailable => updater?.IsConfigured ?? false;
+
+    public async Task<SpiUpdateView> UpdateFromSpiAsync(CancellationToken ct = default)
+    {
+        if (!scope.HasTier(Tier.SuperUser) || scope.User is not { } user) return SpiUpdateView.Failed("Not authorised");
+        if (updater is not { IsConfigured: true } run) return SpiUpdateView.Failed("SPi is not set up: see the README.");
+        try
+        {
+            var result = await run.UpdateAsync(user.Id, ct);
+            return new SpiUpdateView(result.Steps, result.Notes);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return SpiUpdateView.Failed($"Could not update from SPi: {e.Message}");
         }
     }
 }

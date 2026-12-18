@@ -60,6 +60,13 @@ public class Store
     public Guid? AreaId { get; set; }
     /// <summary>The store's DSO, kept as reference from the org extract (0016).</summary>
     public string? DsoName { get; set; }
+    /// <summary>
+    /// New: the store's number in the legacy systems (SPi reports by it) when it is not the
+    /// number in <see cref="Code"/>: null means G035 is legacy store 35.
+    /// </summary>
+    public int? LegacyStoreNumber { get; set; }
+    /// <summary>New: the legacy region number, needed only where another region uses the same legacy store number.</summary>
+    public int? LegacyRegionNumber { get; set; }
 
     public Region? Region { get; set; }
     public Area? Area { get; set; }

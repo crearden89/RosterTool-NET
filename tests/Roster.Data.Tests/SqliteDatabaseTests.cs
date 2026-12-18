@@ -55,6 +55,71 @@ public sealed class SqliteDatabaseTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_from_an_older_version_gets_the_new_columns_and_keeps_its_rows()
+    {
+        await using (var db = Open(DbPath))
+        {
+            await SqliteDatabase.EnsureReadyAsync(db);
+            var group = new Entities.DirectorGroup { Name = "Example Group" };
+            db.DirectorGroups.Add(group);
+            await db.SaveChangesAsync();
+            var region = new Entities.Region { Name = "901 - Example", DirectorGroupId = group.Id };
+            db.Regions.Add(region);
+            await db.SaveChangesAsync();
+            db.Stores.Add(new Entities.Store { Code = "G035", Name = "Example", Slug = "g035", RegionId = region.Id, KioskToken = "k035" });
+            await db.SaveChangesAsync();
+        }
+        // The file as a version before the legacy numbers made it: those columns not there.
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DbPath }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var drop = connection.CreateCommand();
+            drop.CommandText = "ALTER TABLE stores DROP COLUMN legacy_store_number; ALTER TABLE stores DROP COLUMN legacy_region_number;";
+            await drop.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        await using (var db = Open(DbPath))
+        {
+            var ready = await SqliteDatabase.PrepareAsync(db);
+            Assert.False(ready.Created);
+            Assert.Equal(["stores.legacy_region_number", "stores.legacy_store_number"], ready.Added.Order());
+            var store = await db.Stores.SingleAsync();
+            Assert.Equal(("G035", null, null), (store.Code, store.LegacyStoreNumber, store.LegacyRegionNumber));
+            store.LegacyStoreNumber = 77;
+            await db.SaveChangesAsync();
+        }
+
+        // Again: nothing more to add, and the number saved is still there.
+        await using (var db = Open(DbPath))
+        {
+            Assert.Empty((await SqliteDatabase.PrepareAsync(db)).Added);
+            Assert.Empty(await SqliteDatabase.AddMissingAsync(db));
+            Assert.Equal(77, (await db.Stores.SingleAsync()).LegacyStoreNumber);
+        }
+    }
+
+    [Fact]
+    public async Task A_file_from_an_older_version_gets_a_table_it_lacks()
+    {
+        await using (var db = Open(DbPath)) await SqliteDatabase.EnsureReadyAsync(db);
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = DbPath }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var drop = connection.CreateCommand();
+            drop.CommandText = "DROP TABLE cron_runs;";
+            await drop.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        await using (var db = Open(DbPath))
+        {
+            Assert.Contains("table cron_runs", (await SqliteDatabase.PrepareAsync(db)).Added);
+            Assert.Equal(0, await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM cron_runs").SingleAsync());
+        }
+    }
+
+    [Fact]
     public async Task EnsureReady_refuses_a_SQL_Server_database()
     {
         await using var db = new RosterDbContext(

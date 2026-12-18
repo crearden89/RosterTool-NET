@@ -1,7 +1,7 @@
-// New: reading Benchmark and Actuals from SPi on the Uploads page. Which store numbers are
-// asked for, what is refused before anything is read, how a failed read is reported, and that
-// the rows read import exactly as a file's do. The reader is a stand-in; every store and figure
-// is invented.
+// New: reading Benchmark and Actuals from SPi on the Uploads page. Which legacy store numbers
+// are asked for, what is refused before anything is read, how a failed read is reported, that
+// the rows read import exactly as a file's do, and "Update from SPi". The reader is a stand-in;
+// every store and figure is invented.
 
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -78,21 +78,34 @@ public sealed class UploadsSpiTests : IDisposable
         return [.. ids];
     }
 
+    private void SetLegacyNumber(string code, int legacy)
+    {
+        using var db = Contexts.CreateSystem("test setup");
+        db.Stores.Single(s => s.Code == code).LegacyStoreNumber = legacy;
+        db.SaveChanges();
+    }
+
+    // An actuals line as the reader writes it: the store's code here, then the view's values.
+    private static string[] ActualsLine(string code, DateOnly date, string kronos = "112.5") =>
+        [code, date.ToString("yyyy-MM-dd"), "22100.25", "4980", "1790", kronos, "22", "9.5", "3.25", "6", "12", "47.75", "1", "0", "1"];
+
     [Fact]
-    public async Task Every_store_is_read_by_its_store_number()
+    public async Task Every_store_is_read_by_its_legacy_number()
     {
         AddStores("G035", "G512", "TEST1");
-        _spi.Csv = SpiQuery.Header(SpiLayouts.Actuals) + "\r\n35,2026-03-02,1,1,1,1,1,1,1,1,1,1,,,\r\n";
+        SetLegacyNumber("G512", 77); // AHEAD G512 is legacy store 77
+        _spi.Lines.Add(ActualsLine("G035", Monday));
 
         var read = await Uploads.ReadFromSpiAsync("actuals", Monday, Monday.AddDays(6));
 
         Assert.Null(read.Error);
         var call = Assert.Single(_spi.Calls);
         Assert.Equal(("actuals", Monday, Monday.AddDays(6)), (call.Type, call.From, call.To));
-        Assert.Equal([35, 512], call.Stores); // TEST1 has no store number
+        Assert.Equal([35, 77], call.Stores);
         Assert.Equal(2, read.Stores);
+        Assert.Contains("TEST1", Assert.Single(read.Problems)); // no number in its code, none set
         Assert.Equal(1, read.Rows);
-        Assert.Equal(_spi.Csv, read.Csv);
+        Assert.StartsWith(SpiQuery.Header(SpiLayouts.Actuals) + "\r\nG035,2026-03-02,", read.Csv);
         Assert.Equal("SPi actuals 2026-03-02 to 2026-03-08", read.FileName);
     }
 
@@ -168,9 +181,8 @@ public sealed class UploadsSpiTests : IDisposable
     public async Task The_rows_read_are_checked_and_imported_as_a_file_is()
     {
         var stores = AddStores("G035");
-        _spi.Csv = SpiQuery.Header(SpiLayouts.Actuals) + "\r\n" +
-            "35,2026-03-02,22100.25,4980,1790,112.5,22,9.5,3.25,6,12,47.75,1,0,1\r\n" +
-            "35,2026-03-03,21000,4700,1700,110,21,9,3,6,12,46,,,\r\n";
+        _spi.Lines.Add(ActualsLine("G035", Monday));
+        _spi.Lines.Add(["G035", "2026-03-03", "21000", "4700", "1700", "110", "21", "9", "3", "6", "12", "46", "", "", ""]);
         var read = await Uploads.ReadFromSpiAsync("actuals", Monday, Monday.AddDays(1));
 
         var check = await Uploads.SendAsync("actuals", "validate", false, null, read.Csv!, read.FileName!);
@@ -194,21 +206,53 @@ public sealed class UploadsSpiTests : IDisposable
         Assert.Equal(("actuals", "SPi actuals 2026-03-02 to 2026-03-03", 2), (batch.Type, batch.Filename, batch.AcceptedRows));
     }
 
+    [Fact]
+    public async Task Update_from_spi_runs_as_the_signed_in_super_user()
+    {
+        AddStores("G035");
+        _spi.Lines.Add(ActualsLine("G035", DateOnly.FromDateTime(DateTime.Today).AddDays(-2)));
+
+        Assert.True(Uploads.SpiUpdateAvailable);
+        var update = await Uploads.UpdateFromSpiAsync();
+
+        Assert.Null(update.Error);
+        Assert.Contains(update.Steps, s => s.Type == "actuals" && s.Outcome == SpiUpdateOutcome.Imported);
+        await using var db = Contexts.CreateSystem("test read");
+        var batch = await db.UploadBatches.AsNoTracking().SingleAsync(b => b.Type == "actuals");
+        Assert.Equal(AdminId, batch.UploadedBy);
+    }
+
+    [Fact]
+    public async Task Only_a_super_user_may_update_from_spi_and_only_when_it_is_set_up()
+    {
+        var stores = AddStores("G035");
+        SignIn(Tier.Store, stores[0]);
+        Assert.Equal("Not authorised", (await Uploads.UpdateFromSpiAsync()).Error);
+
+        SignIn(Tier.SuperUser);
+        _spi.Configured = false;
+        Assert.False(Uploads.SpiUpdateAvailable);
+        Assert.Equal("SPi is not set up: see the README.", (await Uploads.UpdateFromSpiAsync()).Error);
+        Assert.Empty(_spi.Calls);
+    }
+
     private sealed class StandInSpi : ISpiReader
     {
         public bool Configured { get; set; } = true;
-        public string Csv { get; set; } = "";
+        public List<string[]> Lines { get; } = [];
         public Exception? Throws { get; set; }
         public List<(string Type, DateOnly From, DateOnly To, int[] Stores)> Calls { get; } = [];
 
         public bool IsConfigured(string type) => Configured && type is "benchmark" or "actuals";
 
-        public Task<SpiExtract> ReadAsync(string type, DateOnly from, DateOnly to, IReadOnlyCollection<int> storeNumbers, CancellationToken ct = default)
+        public Task<SpiExtract> ReadAsync(string type, DateOnly from, DateOnly to, SpiStoreMap stores, CancellationToken ct = default)
         {
-            Calls.Add((type, from, to, [.. storeNumbers]));
+            Calls.Add((type, from, to, [.. stores.StoreNumbers]));
             if (Throws is not null) throw Throws;
-            var rows = Csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Length - 1;
-            return Task.FromResult(new SpiExtract(Csv, SpiQuery.FileName(type, from, to), Math.Max(0, rows)));
+            var lines = type == "actuals"
+                ? Lines.Where(l => DateOnly.ParseExact(l[1], "yyyy-MM-dd") is var d && d >= from && d <= to).ToList()
+                : [];
+            return Task.FromResult(new SpiExtract(type, from, to, lines));
         }
     }
 }

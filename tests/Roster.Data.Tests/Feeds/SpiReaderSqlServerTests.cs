@@ -6,6 +6,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
 using Roster.Data.Feeds;
 using Roster.Data.Tests.Infrastructure;
+using Roster.Engine.Core;
 
 namespace Roster.Data.Tests.Feeds;
 
@@ -73,6 +74,9 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
         }
     }
 
+    // The app's stores by their codes, each the number in its code unless a legacy number is given.
+    private static SpiStoreMap Stores(params string[] codes) => SpiStoreMap.Build(codes.Select(c => new SpiStore(c)));
+
     private SpiReader Reader(string? regions = null) => new(Options.Create(new SpiOptions
     {
         ConnectionString = db.ConnectionString,
@@ -84,7 +88,7 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
     [SqlServerFact]
     public async Task A_benchmark_read_is_the_fortnights_rows_for_the_stores_asked()
     {
-        var extract = await Reader(regions: "1").ReadAsync("benchmark", Start, End, [36, 35]);
+        var extract = await Reader(regions: "1").ReadAsync("benchmark", Start, End, Stores("G036", "G035"));
 
         Assert.Equal(28, extract.Rows); // not store 40, not region 2, not the day after
         Assert.Equal("SPi benchmark 2026-03-02 to 2026-03-15", extract.FileName);
@@ -107,9 +111,13 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
     [SqlServerFact]
     public async Task Without_regions_a_store_number_two_regions_share_is_a_conflict_the_checks_name()
     {
-        var extract = await Reader().ReadAsync("benchmark", Start, End, [35]);
+        var extract = await Reader().ReadAsync("benchmark", Start, End, Stores("G035"));
 
         Assert.Equal(28, extract.Rows);
+        Assert.Equal(14, extract.RepeatedDays);
+        var shared = Assert.Single(extract.SharedStores);
+        Assert.Equal(("G035", 35), (shared.Code, shared.LegacyStoreNumber));
+        Assert.Equal([1, 2], shared.Regions);
         var result = Benchmark.ValidateBenchmark(extract.Csv, new HashSet<string> { "G035" });
         Assert.NotEmpty(result.Errors);
         Assert.All(result.Errors, e => Assert.Equal("G035", e.StoreCode));
@@ -119,7 +127,7 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
     [SqlServerFact]
     public async Task Stores_are_read_in_batches_past_the_parameter_limit()
     {
-        var stores = Enumerable.Range(1, 2500).ToList();
+        var stores = SpiStoreMap.Build(Enumerable.Range(1, 2500).Select(n => new SpiStore(StoreIds.FormatStoreId(n.ToString()))));
 
         var extract = await Reader(regions: "1").ReadAsync("benchmark", Start, End, stores);
 
@@ -129,7 +137,7 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
     [SqlServerFact]
     public async Task An_actuals_read_carries_the_payroll_hours_and_the_flags()
     {
-        var extract = await Reader().ReadAsync("actuals", Start, new DateOnly(2026, 3, 2), [35, 36]);
+        var extract = await Reader().ReadAsync("actuals", Start, new DateOnly(2026, 3, 2), Stores("G035", "G036"));
 
         Assert.Equal(2, extract.Rows);
         var result = Actuals.ValidateActuals(extract.Csv, new HashSet<string> { "G035", "G036" });
@@ -150,8 +158,25 @@ public sealed class SpiReaderSqlServerTests(SqlServerDatabaseFixture db) : IClas
     {
         var reader = new SpiReader(Options.Create(new SpiOptions { ConnectionString = db.ConnectionString, BenchmarkView = "Spi.vwMissing" }));
 
-        var error = await Assert.ThrowsAsync<SqlException>(() => reader.ReadAsync("benchmark", Start, End, [35]));
+        var error = await Assert.ThrowsAsync<SqlException>(() => reader.ReadAsync("benchmark", Start, End, Stores("G035")));
 
         Assert.Contains("vwMissing", error.Message);
+    }
+
+    [SqlServerFact]
+    public async Task A_legacy_number_and_region_find_the_store_its_ahead_code_does_not()
+    {
+        // G512 is legacy store 35 in region 2; region 1's store 35 is another store.
+        var stores = SpiStoreMap.Build([new SpiStore("G512", 35, 2)]);
+
+        var extract = await Reader().ReadAsync("benchmark", Start, End, stores);
+
+        Assert.Equal(14, extract.Rows);
+        Assert.Equal(14, extract.OtherRegionRows);
+        Assert.Empty(extract.SharedStores);
+        var result = Benchmark.ValidateBenchmark(extract.Csv, new HashSet<string> { "G512" });
+        Assert.Empty(result.Errors);
+        Assert.All(result.ValidRows, r => Assert.Equal("G512", r.StoreCode));
+        Assert.Equal(22035.5, result.ValidRows[0].SalesForecast); // region 2's figures
     }
 }

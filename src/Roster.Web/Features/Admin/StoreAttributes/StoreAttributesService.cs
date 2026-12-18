@@ -318,6 +318,9 @@ internal sealed partial class StoreAttributesService(IServiceProvider services, 
 
 public sealed class StoreAttributesModule : IFeatureModule
 {
-    public void Register(IServiceCollection services, IConfiguration configuration) =>
+    public void Register(IServiceCollection services, IConfiguration configuration)
+    {
         services.AddScoped<IStoreAttributesService, StoreAttributesService>();
+        services.AddScoped<ILegacyNumbersService, LegacyNumbersService>();
+    }
 }

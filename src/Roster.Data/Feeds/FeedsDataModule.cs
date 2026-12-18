@@ -29,5 +29,6 @@ public sealed class FeedsDataModule : IDataModule
         // Roster:Spi is set; the rows then go through the same upload checks as a file.
         services.Configure<SpiOptions>(configuration.GetSection(SpiOptions.Section));
         services.TryAddScoped<ISpiReader, SpiReader>();
+        services.TryAddScoped<ISpiUpdater, SpiUpdater>();
     }
 }

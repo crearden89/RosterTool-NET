@@ -37,7 +37,7 @@ public class SpiTests
         Assert.Equal(
             "SELECT [Store], [Period], [Retail_Sales], [Total_Items], [Customer_Count], [Kronos_Actual_Hours], " +
             "[LoadRunning_Hours], [Cleaning_Hours], [Specials_Hours], [LoadReset_Hours], [AdminMgmt_Hours], [Checkout_Hours], " +
-            "[Is_Mhs], [Has_Esl], [Baler] FROM [Spi].[vwActuals] " +
+            "[Is_Mhs], [Has_Esl], [Baler], [Region] FROM [Spi].[vwActuals] " +
             "WHERE [Period] >= @from AND [Period] <= @to AND [Store] IN (@s0, @s1) ORDER BY [Store], [Period]",
             sql);
     }

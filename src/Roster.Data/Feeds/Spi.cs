@@ -154,13 +154,14 @@ public static partial class SpiQuery
     public static string Quote(string identifier) => $"[{identifier.Replace("]", "]]", StringComparison.Ordinal)}]";
 
     /// <summary>
-    /// The layout's columns for <paramref name="storeCount"/> stores (parameters @s0…) over
+    /// The layout's columns, then the region (which tells apart two regions' stores with one legacy
+    /// number), for <paramref name="storeCount"/> legacy store numbers (parameters @s0…) over
     /// @from..@to inclusive, optionally limited to @r0… regions, in store then date order.
     /// </summary>
     public static string Select(SpiLayout layout, string view, int storeCount, int regionCount = 0)
     {
         if (storeCount < 1) throw new ArgumentOutOfRangeException(nameof(storeCount), "At least one store is needed.");
-        var columns = string.Join(", ", layout.Columns.Select(c => Quote(c.ViewColumn)));
+        var columns = string.Join(", ", layout.Columns.Select(c => Quote(c.ViewColumn)).Append(Quote(layout.RegionColumn)));
         var store = Quote(layout.StoreColumn);
         var date = Quote(layout.DateColumn);
         var sql = new StringBuilder()
@@ -196,19 +197,38 @@ public static partial class SpiQuery
     }
 
     /// <summary>
-    /// The SPi store numbers of the app's stores: G035 is store 35. A code that no number turns
-    /// back into (the way an upload's StoreID becomes a code) is left out, as no row could match it.
+    /// The store numbers in the app's store codes: G035 is 35. A code that no number turns back
+    /// into (the way an upload's StoreID becomes a code) is left out, as no row could match it.
     /// </summary>
-    public static IReadOnlyList<int> StoreNumbers(IEnumerable<string> storeCodes)
+    public static IReadOnlyList<int> StoreNumbers(IEnumerable<string> storeCodes) =>
+        [.. storeCodes.Select(StoreNumberOf).OfType<int>().Distinct().Order()];
+
+    /// <summary>The number in a store code (G035 is 35), or null when the code is not "G" and a number.</summary>
+    public static int? StoreNumberOf(string code)
     {
-        var numbers = new SortedSet<int>();
-        foreach (var code in storeCodes)
+        var m = StoreCodePattern().Match(code);
+        if (!m.Success || !int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var n)) return null;
+        return StoreIds.FormatStoreId(n.ToString(CultureInfo.InvariantCulture)) == code ? n : null;
+    }
+
+    /// <summary>A store or region number as a view holds it (any whole number, or its text), else null.</summary>
+    public static int? Number(object? value)
+    {
+        try
         {
-            var m = StoreCodePattern().Match(code);
-            if (!m.Success || !int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var n)) continue;
-            if (StoreIds.FormatStoreId(n.ToString(CultureInfo.InvariantCulture)) == code) numbers.Add(n);
+            return value switch
+            {
+                null or DBNull => null,
+                string text => int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : null,
+                IConvertible number when Convert.ToDecimal(number, CultureInfo.InvariantCulture) is var d && d == decimal.Truncate(d) =>
+                    Convert.ToInt32(d, CultureInfo.InvariantCulture),
+                _ => null,
+            };
         }
-        return [.. numbers];
+        catch (Exception e) when (e is OverflowException or InvalidCastException or FormatException)
+        {
+            return null;
+        }
     }
 
     [GeneratedRegex(@"^G([0-9]{1,9})\z")]
@@ -232,6 +252,14 @@ public static partial class SpiQuery
         return cells;
     }
 
+    /// <summary>A whole file: the layout's header, then the lines.</summary>
+    public static string Csv(SpiLayout layout, IEnumerable<string[]> lines)
+    {
+        var csv = new StringBuilder(Header(layout)).Append("\r\n");
+        foreach (var line in lines) csv.AppendJoin(',', line).Append("\r\n");
+        return csv.ToString();
+    }
+
     /// <summary>
     /// A value as an export writes it: numbers in invariant culture and in full (a SQL real keeps
     /// its own digits, not a widened double's), bits as 1/0, dates as yyyy-MM-dd, NULL as blank.
@@ -253,13 +281,120 @@ public static partial class SpiQuery
         s.IndexOfAny([',', '"', '\r', '\n']) < 0 ? s : $"\"{s.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 }
 
-/// <summary>What one read returned: the rows as CSV, ready for the upload checks.</summary>
-/// <param name="FileName">What Recent uploads calls it, e.g. "SPi actuals 2026-03-02 to 2026-03-08".</param>
-/// <param name="RepeatedDays">
-/// Store-days that came back more than once: usually a store number another region uses too
-/// (see <see cref="SpiOptions.Regions"/>). The upload checks reject those rows.
-/// </param>
-public sealed record SpiExtract(string Csv, string FileName, int Rows, int RepeatedDays = 0);
+/// <summary>
+/// What one read returned: its rows as the matching file's CSV lines, with each row's StoreID
+/// already the app's store code (the legacy number translated through <see cref="SpiStoreMap"/>).
+/// </summary>
+public sealed record SpiExtract(string Type, DateOnly From, DateOnly To, IReadOnlyList<string[]> Lines)
+{
+    /// <summary>Rows of another region's store that shares a legacy number with one here: left out.</summary>
+    public int OtherRegionRows { get; init; }
+
+    /// <summary>The app's stores whose legacy number came back from more than one region.</summary>
+    public IReadOnlyList<SpiSharedStore> SharedStores { get; init; } = [];
+
+    public int Rows => Lines.Count;
+
+    /// <summary>What Recent uploads calls it, e.g. "SPi actuals 2026-03-02 to 2026-03-08".</summary>
+    public string FileName => SpiQuery.FileName(Type, From, To);
+
+    /// <summary>The rows as the file the upload checks take.</summary>
+    public string Csv => SpiQuery.Csv(SpiLayouts.For(Type)!, Lines);
+
+    /// <summary>Store-days that came back more than once (the upload checks reject those rows).</summary>
+    public int RepeatedDays => Lines.GroupBy(l => (l[0], l[1])).Count(g => g.Count() > 1);
+
+    /// <summary>The stores (codes) the rows are for.</summary>
+    public IReadOnlySet<string> Stores => Lines.Select(l => l[0]).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>Only these rows, by their 1-based number in <see cref="Lines"/> (as the checks number them).</summary>
+    public SpiExtract Keep(IEnumerable<int> rows)
+    {
+        var keep = rows.ToHashSet();
+        return this with { Lines = [.. Lines.Where((_, i) => keep.Contains(i + 1))] };
+    }
+}
+
+/// <summary>One of the app's stores whose legacy number came back from more than one region.</summary>
+public sealed record SpiSharedStore(string Code, int LegacyStoreNumber, IReadOnlyList<int> Regions);
+
+/// <summary>One of the app's stores, as SPi knows it.</summary>
+/// <param name="Code">The store's code here (an AHEAD number, e.g. G035).</param>
+/// <param name="LegacyStoreNumber">Its legacy number when that differs from the one in its code.</param>
+/// <param name="LegacyRegionNumber">Its legacy region, where another region uses the same legacy number.</param>
+public sealed record SpiStore(string Code, int? LegacyStoreNumber = null, int? LegacyRegionNumber = null);
+
+/// <summary>
+/// Which legacy store number (and region) each of the app's stores is in SPi. SPi reports by the
+/// legacy numbers; the stores here have AHEAD codes, which are mostly the same number. A store
+/// with no legacy number set is the number in its code (G035 is 35) in any region; one that is
+/// set wins over another store's default, and a clash is reported, never guessed.
+/// </summary>
+public sealed class SpiStoreMap
+{
+    private readonly Dictionary<(int Region, int Store), string> _inRegion = [];
+    private readonly Dictionary<int, string> _anyRegion = [];
+    private readonly Dictionary<string, int> _numbers = new(StringComparer.Ordinal);
+    private readonly List<string> _problems = [];
+
+    private SpiStoreMap() { }
+
+    /// <summary>The legacy store numbers to ask SPi for.</summary>
+    public IReadOnlyList<int> StoreNumbers => [.. _inRegion.Keys.Select(k => k.Store).Concat(_anyRegion.Keys).Distinct().Order()];
+
+    /// <summary>The stores that will be read (codes).</summary>
+    public IReadOnlyCollection<string> Stores => _numbers.Keys;
+
+    /// <summary>Stores that cannot be read, and why (for the person to fix).</summary>
+    public IReadOnlyList<string> Problems => _problems;
+
+    /// <summary>A store's legacy number, when it will be read.</summary>
+    public int? LegacyNumberOf(string code) => _numbers.TryGetValue(code, out var n) ? n : null;
+
+    /// <summary>The app's store for an SPi row (its region and legacy store number), or null for a store not here.</summary>
+    public string? CodeFor(int? region, int store) =>
+        region is { } r && _inRegion.TryGetValue((r, store), out var code) ? code
+        : _anyRegion.TryGetValue(store, out var any) ? any
+        : null;
+
+    public static SpiStoreMap Build(IEnumerable<SpiStore> stores)
+    {
+        var map = new SpiStoreMap();
+        var all = stores.OrderBy(s => s.Code, StringComparer.Ordinal).ToList();
+        // Numbers set by hand (or from the list) first, so they win over another store's default.
+        foreach (var s in all.Where(s => s.LegacyStoreNumber is not null))
+        {
+            var n = s.LegacyStoreNumber!.Value;
+            if (s.LegacyRegionNumber is { } region)
+            {
+                if (map._inRegion.TryGetValue((region, n), out var other))
+                    map._problems.Add($"{s.Code} and {other} both have legacy store {n} in region {region}, so {s.Code} is not read.");
+                else
+                    map.Claim(s.Code, n, () => map._inRegion[(region, n)] = s.Code);
+            }
+            else if (map._anyRegion.TryGetValue(n, out var other))
+                map._problems.Add($"{s.Code} and {other} both have legacy store {n}, so {s.Code} is not read.");
+            else
+                map.Claim(s.Code, n, () => map._anyRegion[n] = s.Code);
+        }
+        foreach (var s in all.Where(s => s.LegacyStoreNumber is null))
+        {
+            if (SpiQuery.StoreNumberOf(s.Code) is not { } n)
+                map._problems.Add($"{s.Code} has no number in its code, so it is not read: set its legacy number.");
+            else if (map._anyRegion.TryGetValue(n, out var other))
+                map._problems.Add($"{s.Code} would be legacy store {n}, but that is {other}'s legacy number: set {s.Code}'s.");
+            else
+                map.Claim(s.Code, n, () => map._anyRegion[n] = s.Code);
+        }
+        return map;
+    }
+
+    private void Claim(string code, int number, Action add)
+    {
+        add();
+        _numbers[code] = number;
+    }
+}
 
 /// <summary>Reads the Benchmark and Actuals rows from SPi (read-only).</summary>
 public interface ISpiReader
@@ -268,19 +403,18 @@ public interface ISpiReader
     bool IsConfigured(string type);
 
     /// <summary>
-    /// The view's rows for these store numbers from <paramref name="from"/> to <paramref name="to"/>
-    /// (both included), as the CSV the matching upload takes. Throws <see cref="SpiException"/>
-    /// for a setting that is wrong.
+    /// The view's rows for these stores from <paramref name="from"/> to <paramref name="to"/>
+    /// (both included), with each row's legacy store number turned into the store's code here.
+    /// Throws <see cref="SpiException"/> for a setting that is wrong.
     /// </summary>
-    Task<SpiExtract> ReadAsync(string type, DateOnly from, DateOnly to, IReadOnlyCollection<int> storeNumbers, CancellationToken ct = default);
+    Task<SpiExtract> ReadAsync(string type, DateOnly from, DateOnly to, SpiStoreMap stores, CancellationToken ct = default);
 }
 
 internal sealed class SpiReader(IOptions<SpiOptions> options) : ISpiReader
 {
     public bool IsConfigured(string type) => SpiLayouts.For(type) is not null && options.Value.IsConfigured(type);
 
-    public async Task<SpiExtract> ReadAsync(
-        string type, DateOnly from, DateOnly to, IReadOnlyCollection<int> storeNumbers, CancellationToken ct = default)
+    public async Task<SpiExtract> ReadAsync(string type, DateOnly from, DateOnly to, SpiStoreMap stores, CancellationToken ct = default)
     {
         var settings = options.Value;
         var layout = SpiLayouts.For(type) ?? throw new SpiException($"SPi does not supply {type} rows.");
@@ -290,27 +424,46 @@ internal sealed class SpiReader(IOptions<SpiOptions> options) : ISpiReader
         var regions = settings.RegionNumbers();
         SpiQuery.QuoteName(view); // a bad name fails before connecting
 
-        var csv = new StringBuilder(SpiQuery.Header(layout)).Append("\r\n");
-        var rows = 0;
-        var days = new Dictionary<(string Store, string Date), int>();
+        var lines = new List<string[]>();
+        var otherRegion = 0;
+        var regionsSeen = new Dictionary<string, SortedSet<int>>(StringComparer.Ordinal);
+        var width = layout.Columns.Count;
         await using var connection = new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(ct);
-        foreach (var batch in storeNumbers.Distinct().Order().Chunk(SpiQuery.StoresPerQuery))
+        foreach (var batch in stores.StoreNumbers.Chunk(SpiQuery.StoresPerQuery))
         {
             await using var command = connection.CreateCommand();
             command.CommandText = SpiQuery.Select(layout, view, batch.Length, regions.Count);
             command.CommandTimeout = Math.Max(1, settings.CommandTimeoutSeconds);
             SpiQuery.AddParameters(command, from, to, batch, regions);
             await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, ct);
+            var values = new object[width + 1];
             while (await reader.ReadAsync(ct))
             {
-                var cells = SpiQuery.Cells(reader);
-                csv.AppendJoin(',', cells).Append("\r\n");
-                rows++;
-                var day = (cells[0], cells[1]); // every layout starts with the store and the day
-                days[day] = days.GetValueOrDefault(day) + 1;
+                reader.GetValues(values); // in column order, as sequential access needs
+                var region = SpiQuery.Number(values[width]);
+                var code = SpiQuery.Number(values[0]) is { } legacy ? stores.CodeFor(region, legacy) : null;
+                if (code is null)
+                {
+                    otherRegion++;
+                    continue;
+                }
+                var cells = new string[width];
+                cells[0] = code;
+                for (var i = 1; i < width; i++) cells[i] = SpiQuery.Cell(values[i]);
+                lines.Add(cells);
+                if (region is { } r)
+                {
+                    if (!regionsSeen.TryGetValue(code, out var seen)) regionsSeen[code] = seen = [];
+                    seen.Add(r);
+                }
             }
         }
-        return new SpiExtract(csv.ToString(), SpiQuery.FileName(type, from, to), rows, days.Values.Count(n => n > 1));
+        return new SpiExtract(type, from, to, lines)
+        {
+            OtherRegionRows = otherRegion,
+            SharedStores = [.. regionsSeen.Where(kv => kv.Value.Count > 1)
+                .Select(kv => new SpiSharedStore(kv.Key, stores.LegacyNumberOf(kv.Key) ?? 0, [.. kv.Value]))],
+        };
     }
 }
