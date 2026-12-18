@@ -83,16 +83,32 @@ public sealed partial class SpiOptions
             return $"The server '{server}' looks copied from SSMS's Object Explorer. Use only the name in the Server name box of SSMS's Connect window, without the '(SQL Server ...)' part.";
         if (!pipe && server.Contains(@"\\", StringComparison.Ordinal))
             return $@"The server '{server}' has two backslashes together. A named instance takes one: SERVER\INSTANCE.";
-        if (PortAfterColon().IsMatch(server))
-            return $"The server '{server}' gives its port after a colon. SQL Server wants a comma: SERVER,1433.";
+        if (!pipe && ColonProblem(server) is { } colon) return colon;
         if (!pipe && server.Any(char.IsWhiteSpace))
             return $"The server '{server}' has a space in it, which a server name never has. Use the name in the Server name box of SSMS's Connect window.";
         if (database.Length == 0) return $"Roster:Spi:ConnectionString has no Database= (the database the views are in). {Shape}.";
         return null;
     }
 
-    [GeneratedRegex(@"^(?:tcp:)?[^,\\:]+:\d+$", RegexOptions.IgnoreCase)]
-    private static partial Regex PortAfterColon();
+    // A server name never has a colon past its protocol (tcp:): a port goes after a comma, and an
+    // address and a name are one or the other ("10.0.0.5:SERVERNAME,1435" is both).
+    private static string? ColonProblem(string server)
+    {
+        var bare = ProtocolPrefix().Replace(server, "");
+        if (!bare.Contains(':') || bare.StartsWith('[')) return null; // [IPv6] addresses have colons
+        var comma = bare.IndexOf(',');
+        var host = comma < 0 ? bare : bare[..comma];
+        var port = comma < 0 ? null : bare[(comma + 1)..].Trim();
+        var pieces = host.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (pieces.Length == 2 && port is null && pieces[1].All(char.IsAsciiDigit))
+            return $"The server '{server}' gives its port after a colon. SQL Server wants a comma: {pieces[0]},{pieces[1]}.";
+        var choices = pieces.Select(p => port is null ? p : $"{p},{port}");
+        return $"The server '{server}' has a colon in it, which a server name never has: it looks like an address and a name " +
+               $"together. Use one of them, with the port after a comma: {string.Join(" or ", choices)}.";
+    }
+
+    [GeneratedRegex(@"^(?:tcp|np|lpc|admin):", RegexOptions.IgnoreCase)]
+    private static partial Regex ProtocolPrefix();
 
     /// <summary><see cref="Regions"/> as numbers (empty when not set).</summary>
     public IReadOnlyList<int> RegionNumbers()

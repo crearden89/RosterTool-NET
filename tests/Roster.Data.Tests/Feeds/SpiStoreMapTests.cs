@@ -279,6 +279,8 @@ public class SpiStoreMapTests
     [InlineData("Server=SPISERVER\\REPORTS;Database=SpiData;Integrated Security=True;TrustServerCertificate=True")]
     [InlineData("Server=tcp:spiserver.example.com,1433;Database=SpiData;Integrated Security=True")]
     [InlineData("Data Source=spiserver.example.com;Initial Catalog=SpiData;Integrated Security=SSPI")]
+    [InlineData("Server=10.0.0.5,1435;Database=SpiData;Integrated Security=True;TrustServerCertificate=True")]
+    [InlineData("Server=tcp:SPISERVER01,1435;Database=SpiData;Integrated Security=True")]
     public void A_connection_string_that_looks_right_passes(string connection) =>
         Assert.Null(new SpiOptions { ConnectionString = connection }.ConnectionProblem());
 
@@ -286,7 +288,9 @@ public class SpiStoreMapTests
     [InlineData("Server=<SPi server>;Database=<SPi database>;Integrated Security=True", "placeholders")]
     [InlineData("Server=SPISERVER (SQL Server 16.0.1000 - EXAMPLE\\someone);Database=SpiData;Integrated Security=True", "Object Explorer")]
     [InlineData("Server=SPISERVER\\\\REPORTS;Database=SpiData;Integrated Security=True", "two backslashes")]
-    [InlineData("Server=SPISERVER:1433;Database=SpiData;Integrated Security=True", "comma")]
+    [InlineData("Server=SPISERVER:1433;Database=SpiData;Integrated Security=True", "comma: SPISERVER,1433")]
+    [InlineData("Server=10.0.0.5:SPISERVER01,1435;Database=SpiData;Integrated Security=True", "10.0.0.5,1435 or SPISERVER01,1435")]
+    [InlineData("Server=tcp:10.0.0.5:SPISERVER01;Database=SpiData;Integrated Security=True", "10.0.0.5 or SPISERVER01")]
     [InlineData("Server=SPI SERVER;Database=SpiData;Integrated Security=True", "space")]
     [InlineData("Server=SPISERVER;Integrated Security=True", "Database=")]
     [InlineData("Database=SpiData;Integrated Security=True", "Server=")]
