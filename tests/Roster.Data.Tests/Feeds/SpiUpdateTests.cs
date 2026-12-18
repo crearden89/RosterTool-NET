@@ -243,6 +243,21 @@ public sealed class SpiUpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task Region_and_store_joined_in_spi_find_the_store()
+    {
+        AddStore("G512", legacy: 141, legacyRegion: 501);
+        Fortnight(501141, Previous, sales: 14141f, region: 501); // the view writes region and store joined
+        Fortnight(502141, Previous, sales: 99999f, region: 502); // another region's store 141
+
+        var result = await _updater.UpdateAsync(null);
+
+        Assert.Equal((SpiUpdateOutcome.Imported, 14), (result.Steps[0].Outcome, result.Steps[0].New));
+        using var check = _db.System();
+        Assert.All(check.BenchmarkDays.Where(b => b.StoreId == StoreId("G512")), d => Assert.Equal(14141, d.SalesForecast));
+        Assert.Equal(14, check.BenchmarkDays.Count(b => b.StoreId == StoreId("G512")));
+    }
+
+    [Fact]
     public async Task Actuals_are_read_from_the_day_after_the_stalest_stores_last()
     {
         using (var sys = _db.System())
@@ -342,8 +357,9 @@ public sealed class SpiUpdateTests : IDisposable
             foreach (var row in type == FeedTypes.Benchmark ? Benchmark : Actuals)
             {
                 var date = DateOnly.FromDateTime((DateTime)row[1]!);
-                var region = (int)row[^1]!;
-                if (date < from || date > to || stores.CodeFor(region, (int)row[0]!) is not { } code) continue;
+                var (store, joined) = SpiQuery.SplitLegacy((int)row[0]!);
+                var region = joined ?? (int)row[^1]!;
+                if (date < from || date > to || stores.CodeFor(region, store) is not { } code) continue;
                 var cells = row[..^1].Select(SpiQuery.Cell).ToArray();
                 cells[0] = code;
                 lines.Add(cells);

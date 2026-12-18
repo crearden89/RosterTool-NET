@@ -196,6 +196,105 @@ public class SpiStoreMapTests
         Assert.Contains(list.Problems, p => p.StartsWith("Line 5:"));
     }
 
+    // ─── Region and store joined (501141) ───────────────────────────────────────
+
+    [Theory]
+    [InlineData(141, 141, null)]
+    [InlineData(999, 999, null)]
+    [InlineData(501141, 141, 501)]
+    [InlineData(501041, 41, 501)]
+    [InlineData(5141, 141, 5)]
+    [InlineData(501000, 0, 501)]
+    public void A_legacy_number_of_more_than_three_digits_is_region_and_store(int number, int store, int? region) =>
+        Assert.Equal((store, region), SpiQuery.SplitLegacy(number));
+
+    [Theory]
+    [InlineData("141", 141, null)]
+    [InlineData("141.0", 141, null)]
+    [InlineData("501141", 141, 501)]
+    [InlineData("501141.0", 141, 501)]
+    [InlineData("501-141", 141, 501)]
+    [InlineData("501/141", 141, 501)]
+    [InlineData("501 41", 41, 501)]
+    public void A_list_cell_may_carry_the_region(string cell, int store, int? region) =>
+        Assert.Equal((store, region), LegacyStoreNumbers.Legacy(cell));
+
+    [Theory]
+    [InlineData("501000")]
+    [InlineData("501-0")]
+    [InlineData("501-1410")]
+    [InlineData("north")]
+    [InlineData("")]
+    public void A_list_cell_without_a_store_is_refused(string cell) => Assert.Null(LegacyStoreNumbers.Legacy(cell));
+
+    [Fact]
+    public void A_list_of_joined_numbers_gives_region_and_store()
+    {
+        var list = LegacyStoreNumbers.Parse(
+            "AHEAD Store,Legacy Store No,Legacy Region\nG512,501141,\nG513,501142,501\nG514,143,502\nG515,501144,502\nG516,503-145,");
+
+        Assert.Equal(
+        [
+            new LegacyNumberLine(2, "G512", 141, 501),
+            new LegacyNumberLine(3, "G513", 142, 501),
+            new LegacyNumberLine(4, "G514", 143, 502),
+            new LegacyNumberLine(6, "G516", 145, 503),
+        ], list.Lines);
+        Assert.Contains("region 501, but its region column says 502", Assert.Single(list.Problems));
+    }
+
+    [Fact]
+    public void The_ahead_column_is_known_by_its_g_numbers()
+    {
+        // Plain headings: "Store" holds the G-numbers, so "Store Number" is the legacy one.
+        var list = LegacyStoreNumbers.Parse("Store,Region,Store Number\nG512,501,141\nG513,501,142");
+
+        Assert.Null(list.Error);
+        Assert.Equal([new LegacyNumberLine(2, "G512", 141, 501), new LegacyNumberLine(3, "G513", 142, 501)], list.Lines);
+    }
+
+    [Fact]
+    public void A_joined_number_set_on_a_store_is_read_in_its_region()
+    {
+        var map = SpiStoreMap.Build([new SpiStore("G512", LegacyStoreNumber: 501141)]);
+
+        Assert.Equal([141], map.StoreNumbers);
+        Assert.Equal("G512", map.CodeFor(501, 141));
+        Assert.Null(map.CodeFor(502, 141));
+    }
+
+    [Fact]
+    public void A_code_longer_than_a_legacy_store_number_needs_one_set()
+    {
+        var map = SpiStoreMap.Build([new SpiStore("G1234")]);
+
+        Assert.Empty(map.StoreNumbers);
+        Assert.Contains("G1234", Assert.Single(map.Problems));
+    }
+
+    // ─── The connection string ───────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("Server=SPISERVER;Database=SpiData;Integrated Security=True")]
+    [InlineData("Server=SPISERVER\\REPORTS;Database=SpiData;Integrated Security=True;TrustServerCertificate=True")]
+    [InlineData("Server=tcp:spiserver.example.com,1433;Database=SpiData;Integrated Security=True")]
+    [InlineData("Data Source=spiserver.example.com;Initial Catalog=SpiData;Integrated Security=SSPI")]
+    public void A_connection_string_that_looks_right_passes(string connection) =>
+        Assert.Null(new SpiOptions { ConnectionString = connection }.ConnectionProblem());
+
+    [Theory]
+    [InlineData("Server=<SPi server>;Database=<SPi database>;Integrated Security=True", "placeholders")]
+    [InlineData("Server=SPISERVER (SQL Server 16.0.1000 - EXAMPLE\\someone);Database=SpiData;Integrated Security=True", "Object Explorer")]
+    [InlineData("Server=SPISERVER\\\\REPORTS;Database=SpiData;Integrated Security=True", "two backslashes")]
+    [InlineData("Server=SPISERVER:1433;Database=SpiData;Integrated Security=True", "comma")]
+    [InlineData("Server=SPI SERVER;Database=SpiData;Integrated Security=True", "space")]
+    [InlineData("Server=SPISERVER;Integrated Security=True", "Database=")]
+    [InlineData("Database=SpiData;Integrated Security=True", "Server=")]
+    [InlineData("SPISERVER/SpiData", "not a connection string")]
+    [InlineData("", "not set")]
+    public void A_connection_string_slip_is_named(string connection, string says) =>
+        Assert.Contains(says, new SpiOptions { ConnectionString = connection }.ConnectionProblem());
+
     [Fact]
     public void A_store_listed_twice_differently_is_not_used()
     {
